@@ -1,0 +1,90 @@
+package com.example
+
+import com.example.data.local.BatchIngredientLine
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.ProductEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.decodeBatchIngredients
+import com.example.data.local.encodeBatchIngredients
+import com.example.export.ReportExporter
+import com.example.export.ReportPayload
+import com.example.export.ReportPeriod
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+
+class ExampleUnitTest {
+
+    @Test
+    fun `product low stock threshold and estimated margin work`() {
+        val okProduct = ProductEntity(
+            name = "Cookies",
+            category = "Baked Goods",
+            sellingPrice = 50.0,
+            costPrice = 20.0,
+            stockQuantity = 10,
+            lowStockThreshold = 5
+        )
+        val lowProduct = okProduct.copy(stockQuantity = 5)
+        val outProduct = okProduct.copy(stockQuantity = 0)
+
+        assertFalse(okProduct.needsRestockAlert)
+        assertTrue(lowProduct.isLowStock)
+        assertTrue(lowProduct.needsRestockAlert)
+        assertTrue(outProduct.isOutOfStock)
+        assertTrue(outProduct.needsRestockAlert)
+        assertEquals(60.0, okProduct.estimatedMarginPercent ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun `batch ingredients encode and decode cleanly`() {
+        val lines = listOf(
+            BatchIngredientLine("Graham Crackers", 90.0),
+            BatchIngredientLine("Condensed Milk", 65.0)
+        )
+        val encoded = encodeBatchIngredients(lines)
+        val decoded = decodeBatchIngredients(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("Graham Crackers", decoded[0].name)
+        assertEquals(90.0, decoded[0].cost, 0.01)
+        assertEquals("Condensed Milk", decoded[1].name)
+        assertEquals(65.0, decoded[1].cost, 0.01)
+    }
+
+    @Test
+    fun `csv exporter formats manual cash-flow sales expenses and net profit accurately`() {
+        val payload = ReportPayload(
+            businessName = "Kuya Cookies",
+            currencySymbol = "₱",
+            period = ReportPeriod.THIS_WEEK,
+            sales = listOf(
+                SaleEntity(
+                    id = 1,
+                    productName = "Graham Balls, Pack",
+                    quantity = 3,
+                    unitPrice = 45.0,
+                    unitCost = 15.0,
+                    totalAmount = 135.0
+                )
+            ),
+            expenses = listOf(
+                ExpenseEntity(id = 1, title = "Graham & Milk Receipt", category = "Ingredients", amount = 60.0)
+            ),
+            totalSales = 135.0,
+            totalExpenses = 60.0,
+            netProfit = 75.0
+        )
+
+        val csvOut = ByteArrayOutputStream()
+        ReportExporter.writeCsv(csvOut, payload)
+        val csvText = csvOut.toString(Charsets.UTF_8.name())
+
+        assertTrue(csvText.contains("Business,Kuya Cookies"))
+        assertTrue(csvText.contains("Logged Expenses,60.00"))
+        assertTrue(csvText.contains("Net Profit,75.00"))
+        assertTrue(csvText.contains("\"Graham Balls, Pack\""))
+        assertTrue(csvText.contains("Graham & Milk Receipt"))
+    }
+}

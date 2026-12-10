@@ -1,0 +1,62 @@
+<resources>
+    <string name="app_name">MiniSideHustle</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_ledger">Ledger</string>
+    <string name="nav_stock">Stock</string>
+    <string name="nav_trends">Trends</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_greeting_default">My Mini Hustle</string>
+    <string name="dashboard_offline_badge">Offline Ready</string>
+    <string name="dashboard_net_profit">Net Profit</string>
+    <string name="dashboard_total_sales">Total Sales</string>
+    <string name="dashboard_total_expenses">Expenses</string>
+    <string name="dashboard_margin_label">Profit Margin</string>
+    <string name="dashboard_record_sale">Record Sale</string>
+    <string name="dashboard_log_expense">Log Expense</string>
+    <string name="dashboard_low_stock_title">Low Stock Alert</string>
+    <string name="dashboard_recent_activity">Recent Activity</string>
+    <string name="dashboard_view_all">View All</string>
+    <string name="dashboard_empty_title">Ready to launch your hustle?</string>
+    <string name="dashboard_empty_subtitle">Add your first product like cookies, graham balls, or iced coffee, then tap Record Sale to start tracking profit.</string>
+    <string name="dashboard_add_first_product">Add First Product</string>
+
+    <!-- Ledger -->
+    <string name="ledger_title">Daily Ledger</string>
+    <string name="ledger_search_hint">Search sales or expenses…</string>
+    <string name="ledger_empty">No transactions yet for this filter.</string>
+
+    <!-- Inventory -->
+    <string name="stock_title">Products &amp; Stock</string>
+    <string name="stock_add_product">Add Product</string>
+    <string name="stock_edit_product">Edit Product</string>
+    <string name="stock_empty">No products added yet. Tap + to add what you sell!</string>
+    <string name="stock_low_badge">Low Stock</string>
+    <string name="stock_out_badge">Out of Stock</string>
+
+    <!-- Analytics & Export -->
+    <string name="trends_title">Weekly Analytics</string>
+    <string name="trends_weekly_chart">Weekly Sales vs. Expenses</string>
+    <string name="trends_top_products">Top Selling Products</string>
+    <string name="trends_expense_breakdown">Expense Breakdown</string>
+    <string name="export_report">Export Report</string>
+    <string name="export_pdf">PDF Report</string>
+    <string name="export_csv">CSV Spreadsheet</string>
+    <string name="export_share">Share</string>
+    <string name="export_save">Save to Device</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_business_section">Business Profile</string>
+    <string name="settings_theme_section">Color Theme</string>
+    <string name="settings_notifications_section">Inventory Alerts</string>
+    <string name="settings_low_stock_alerts">Low Stock Push Alerts</string>
+    <string name="settings_test_alert">Send Test Notification</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">Low Inventory Alerts</string>
+    <string name="notif_channel_desc">Alerts when a product stock drops to or below its minimum threshold.</string>
+</resources>

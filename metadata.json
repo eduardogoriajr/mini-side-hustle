@@ -1,0 +1,6 @@
+{
+  "name": "MiniSideHustle",
+  "description": "An offline-first mobile business tracker for home bakers, food stalls, and small side-hustle owners to manage products, inventory, daily sales, expenses, weekly analytics, and PDF/CSV reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
