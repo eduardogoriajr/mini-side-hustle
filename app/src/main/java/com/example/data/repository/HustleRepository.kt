@@ -4,6 +4,7 @@ import com.example.data.local.ExpenseEntity
 import com.example.data.local.MiniHustleDao
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
+import com.example.data.local.SaleRecordOutcome
 import kotlinx.coroutines.flow.Flow
 
 class HustleRepository(private val dao: MiniHustleDao) {
@@ -14,6 +15,13 @@ class HustleRepository(private val dao: MiniHustleDao) {
     suspend fun saveProduct(product: ProductEntity): ProductEntity {
         val id = dao.insertProduct(product.copy(updatedAt = System.currentTimeMillis()))
         return product.copy(id = if (product.id == 0L) id else product.id)
+    }
+
+    suspend fun saveProductWithExpense(product: ProductEntity, expense: ExpenseEntity?): ProductEntity {
+        return dao.saveProductWithOptionalExpense(
+            product.copy(updatedAt = System.currentTimeMillis()),
+            expense
+        )
     }
 
     suspend fun updateProduct(product: ProductEntity) {
@@ -29,7 +37,16 @@ class HustleRepository(private val dao: MiniHustleDao) {
         return dao.getProductById(productId)
     }
 
-    suspend fun recordSale(sale: SaleEntity): ProductEntity? {
+    suspend fun adjustStockWithExpense(productId: Long, delta: Int, expense: ExpenseEntity?): ProductEntity? {
+        return dao.adjustStockWithOptionalExpense(productId, delta, expense)
+    }
+
+    suspend fun setStock(productId: Long, newStock: Int): ProductEntity? {
+        dao.setProductStock(productId, newStock)
+        return dao.getProductById(productId)
+    }
+
+    suspend fun recordSale(sale: SaleEntity): SaleRecordOutcome {
         return dao.recordSaleAndDecrementStock(sale)
     }
 

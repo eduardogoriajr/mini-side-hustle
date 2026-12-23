@@ -283,7 +283,7 @@ fun GetStartedTutorialScreen(
                         TutorialHighlight(
                             icon = Icons.Outlined.Calculate,
                             title = "Cost-per-Unit Pricing Guide",
-                            body = "Enter batch ingredients once to see what 1 item costs to make — for pricing only.",
+                            body = "See what 1 item costs to make, and optionally log the batch as an expense.",
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             iconTint = MaterialTheme.colorScheme.primary
                         ),
@@ -312,8 +312,8 @@ fun GetStartedTutorialScreen(
                         ),
                         TutorialHighlight(
                             icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                            title = "Log Every Receipt",
-                            body = "Record ingredient, packaging, and delivery receipts in Log Expense.",
+                            title = "Log Other Receipts",
+                            body = "Track booth fees, delivery, gas, and general receipts in Log Expense.",
                             containerColor = semantics.expenseContainer.copy(alpha = 0.65f),
                             iconTint = semantics.expenseNegative
                         )

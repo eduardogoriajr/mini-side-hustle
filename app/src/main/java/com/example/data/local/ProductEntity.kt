@@ -31,6 +31,8 @@ data class ProductEntity(
     val needsRestockAlert: Boolean
         get() = stockQuantity <= lowStockThreshold
 
+    fun canSell(quantity: Int): Boolean = quantity >= 1 && stockQuantity >= quantity
+
     val estimatedMarginPercent: Double?
         get() = if (sellingPrice > 0.0 && costPrice > 0.0) {
             ((sellingPrice - costPrice) / sellingPrice) * 100.0

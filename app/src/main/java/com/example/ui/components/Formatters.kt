@@ -7,22 +7,44 @@ import java.util.Locale
 import kotlin.math.abs
 
 fun formatCurrency(amount: Double, currencySymbol: String): String {
+    val safeAmount = if (abs(amount) < 0.005) 0.0 else amount
     val nf = NumberFormat.getNumberInstance(Locale.US).apply {
         minimumFractionDigits = 2
         maximumFractionDigits = 2
     }
-    val prefix = if (amount < 0) "-" else ""
-    return "$prefix$currencySymbol${nf.format(abs(amount))}"
+    val prefix = if (safeAmount < 0) "-" else ""
+    return "$prefix$currencySymbol${nf.format(abs(safeAmount))}"
 }
 
 fun formatCompactCurrency(amount: Double, currencySymbol: String): String {
-    val absAmount = abs(amount)
-    val prefix = if (amount < 0) "-" else ""
+    val safeAmount = if (abs(amount) < 0.5) 0.0 else amount
+    val absAmount = abs(safeAmount)
+    val prefix = if (safeAmount < 0) "-" else ""
     return when {
         absAmount >= 1_000_000 -> "$prefix$currencySymbol${String.format(Locale.US, "%.1fM", absAmount / 1_000_000)}"
         absAmount >= 1_000 -> "$prefix$currencySymbol${String.format(Locale.US, "%.1fk", absAmount / 1_000)}"
         else -> "$prefix$currencySymbol${String.format(Locale.US, "%.0f", absAmount)}"
     }
+}
+
+fun formatEditableDecimal(amount: Double): String {
+    if (amount == 0.0) return "0"
+    val formatted = String.format(Locale.US, "%.2f", amount)
+    return formatted.trimEnd('0').trimEnd('.')
+}
+
+fun sanitizeDecimalInput(raw: String): String {
+    val sb = StringBuilder()
+    var hasDot = false
+    for (ch in raw) {
+        if (ch.isDigit()) {
+            sb.append(ch)
+        } else if (ch == '.' && !hasDot) {
+            hasDot = true
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
 }
 
 fun formatTimestamp(timestamp: Long): String {

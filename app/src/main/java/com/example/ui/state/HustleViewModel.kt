@@ -9,6 +9,7 @@ import com.example.data.local.ExpenseEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
+import com.example.data.local.SaleRecordOutcome
 import com.example.data.repository.HustleRepository
 import com.example.export.ReportExporter
 import com.example.export.ReportPayload
@@ -146,12 +147,15 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
         stockQuantity: Int,
         lowStockThreshold: Int,
         batchYield: Int = 1,
-        batchIngredientsData: String = ""
+        batchIngredientsData: String = "",
+        logExpenseAmount: Double? = null,
+        logExpenseCategory: String = "Ingredients"
     ) {
         viewModelScope.launch {
             val cleanName = name.trim()
             val cleanUnit = unitLabel.trim().ifEmpty { "pcs" }
             val safeYield = batchYield.coerceAtLeast(1)
+            val safeStock = stockQuantity.coerceAtLeast(0)
             val product = ProductEntity(
                 id = existingId,
                 name = cleanName,
@@ -159,12 +163,22 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
                 unitLabel = cleanUnit,
                 sellingPrice = sellingPrice.coerceAtLeast(0.0),
                 costPrice = costPrice.coerceAtLeast(0.0),
-                stockQuantity = stockQuantity.coerceAtLeast(0),
+                stockQuantity = safeStock,
                 lowStockThreshold = lowStockThreshold.coerceAtLeast(0),
                 batchYield = safeYield,
                 batchIngredientsData = batchIngredientsData
             )
-            val saved = repository.saveProduct(product)
+            val expense = if (existingId == 0L && logExpenseAmount != null && logExpenseAmount > 0.0) {
+                ExpenseEntity(
+                    title = "Initial batch: $cleanName ($safeStock $cleanUnit)",
+                    category = logExpenseCategory.trim().ifEmpty { "Ingredients" },
+                    amount = logExpenseAmount,
+                    note = "Logged when adding product"
+                )
+            } else {
+                null
+            }
+            val saved = repository.saveProductWithExpense(product, expense)
             notifier.notifyIfLowStock(saved, uiState.value.settings.lowStockAlertsEnabled)
         }
     }
@@ -175,19 +189,55 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun adjustStock(product: ProductEntity, delta: Int) {
+    fun adjustStock(product: ProductEntity, delta: Int, onUpdated: (ProductEntity?) -> Unit = {}) {
+        if (delta == 0) {
+            onUpdated(product)
+            return
+        }
         viewModelScope.launch {
             val updated = repository.adjustStock(product.id, delta)
             if (updated != null && delta < 0) {
                 notifier.notifyIfLowStock(updated, uiState.value.settings.lowStockAlertsEnabled)
             }
+            onUpdated(updated)
         }
     }
 
-    fun restockProduct(product: ProductEntity, addedQty: Int) {
-        if (addedQty <= 0) return
+    fun setStock(product: ProductEntity, newStock: Int, onUpdated: (ProductEntity?) -> Unit = {}) {
+        val safeStock = newStock.coerceAtLeast(0)
         viewModelScope.launch {
-            repository.adjustStock(product.id, addedQty)
+            val updated = repository.setStock(product.id, safeStock)
+            if (updated != null && updated.stockQuantity < product.stockQuantity) {
+                notifier.notifyIfLowStock(updated, uiState.value.settings.lowStockAlertsEnabled)
+            }
+            onUpdated(updated)
+        }
+    }
+
+    fun restockProduct(
+        product: ProductEntity,
+        addedQty: Int,
+        logExpenseAmount: Double? = null,
+        logExpenseCategory: String = "Ingredients",
+        onUpdated: (ProductEntity?) -> Unit = {}
+    ) {
+        if (addedQty <= 0) {
+            onUpdated(product)
+            return
+        }
+        viewModelScope.launch {
+            val expense = if (logExpenseAmount != null && logExpenseAmount > 0.0) {
+                ExpenseEntity(
+                    title = "Restock: ${product.name} (+$addedQty ${product.unitLabel})",
+                    category = logExpenseCategory.trim().ifEmpty { "Ingredients" },
+                    amount = logExpenseAmount,
+                    note = "Logged when restocking"
+                )
+            } else {
+                null
+            }
+            val updated = repository.adjustStockWithExpense(product.id, addedQty, expense)
+            onUpdated(updated)
         }
     }
 
@@ -197,27 +247,50 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
         quantity: Int,
         unitPrice: Double,
         note: String,
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        onResult: (SaleRecordOutcome) -> Unit = {}
     ) {
-        val safeQty = quantity.coerceAtLeast(1)
-        val safePrice = unitPrice.coerceAtLeast(0.0)
-        val title = product?.name ?: customName.trim().ifEmpty { "Quick Sale" }
+        if (quantity < 1) {
+            onResult(SaleRecordOutcome.InvalidSale("Quantity must be at least 1."))
+            return
+        }
+        if (unitPrice <= 0.0) {
+            onResult(SaleRecordOutcome.InvalidSale("Enter a unit price above 0."))
+            return
+        }
+        val cleanCustomName = customName.trim()
+        if (product == null && cleanCustomName.isEmpty()) {
+            onResult(SaleRecordOutcome.InvalidSale("Enter an item name."))
+            return
+        }
+        if (product != null) {
+            if (product.stockQuantity <= 0) {
+                onResult(SaleRecordOutcome.OutOfStock(product.name, product.unitLabel))
+                return
+            }
+            if (quantity > product.stockQuantity) {
+                onResult(SaleRecordOutcome.InsufficientStock(product.name, product.stockQuantity, product.unitLabel))
+                return
+            }
+        }
+        val title = product?.name ?: cleanCustomName
         val unitCost = product?.costPrice ?: 0.0
         val sale = SaleEntity(
             productId = product?.id,
             productName = title,
-            quantity = safeQty,
-            unitPrice = safePrice,
+            quantity = quantity,
+            unitPrice = unitPrice,
             unitCost = unitCost,
-            totalAmount = safeQty * safePrice,
+            totalAmount = quantity * unitPrice,
             note = note.trim(),
             timestamp = timestamp
         )
         viewModelScope.launch {
-            val updatedProduct = repository.recordSale(sale)
-            if (updatedProduct != null) {
-                notifier.notifyIfLowStock(updatedProduct, uiState.value.settings.lowStockAlertsEnabled)
+            val outcome = repository.recordSale(sale)
+            if (outcome is SaleRecordOutcome.InventorySaved) {
+                notifier.notifyIfLowStock(outcome.updatedProduct, uiState.value.settings.lowStockAlertsEnabled)
             }
+            onResult(outcome)
         }
     }
 

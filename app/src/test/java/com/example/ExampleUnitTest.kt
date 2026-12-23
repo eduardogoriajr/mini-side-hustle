@@ -87,4 +87,33 @@ class ExampleUnitTest {
         assertTrue(csvText.contains("\"Graham Balls, Pack\""))
         assertTrue(csvText.contains("Graham & Milk Receipt"))
     }
+
+    @Test
+    fun `currency and decimal helpers handle negative zero and invalid input`() {
+        assertEquals("₱0.00", com.example.ui.components.formatCurrency(-0.001, "₱"))
+        assertEquals("₱0", com.example.ui.components.formatCompactCurrency(-0.1, "₱"))
+        assertEquals("50", com.example.ui.components.formatEditableDecimal(50.0))
+        assertEquals("9.5", com.example.ui.components.formatEditableDecimal(9.5))
+        assertEquals("12.75", com.example.ui.components.formatEditableDecimal(12.75))
+        assertEquals("190.50", com.example.ui.components.sanitizeDecimalInput("190.5.0abc"))
+    }
+
+    @Test
+    fun `product canSell blocks out of stock oversell and non-positive quantities`() {
+        val inStock = ProductEntity(
+            name = "Coffee Jelly",
+            category = "Desserts",
+            sellingPrice = 35.0,
+            stockQuantity = 5
+        )
+        val outOfStock = inStock.copy(stockQuantity = 0)
+
+        assertTrue(inStock.canSell(1))
+        assertTrue(inStock.canSell(5))
+        assertFalse(inStock.canSell(6))
+        assertFalse(inStock.canSell(0))
+        assertFalse(inStock.canSell(-2))
+        assertFalse(outOfStock.canSell(1))
+        assertFalse(outOfStock.canSell(0))
+    }
 }

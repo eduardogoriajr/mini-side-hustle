@@ -7,6 +7,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
+import com.example.data.local.SaleRecordOutcome
 import com.example.data.repository.HustleRepository
 import com.example.export.ReportExporter
 import com.example.export.ReportPayload
@@ -51,7 +52,7 @@ class ExampleRobolectricTest {
                     lowStockThreshold = 5
                 )
             )
-            val updated = repo.recordSale(
+            val outcome = repo.recordSale(
                 SaleEntity(
                     productId = saved.id,
                     productName = saved.name,
@@ -61,8 +62,23 @@ class ExampleRobolectricTest {
                     totalAmount = 200.0
                 )
             )
-            assertEquals(4, updated?.stockQuantity)
-            assertTrue(updated?.needsRestockAlert == true)
+            assertTrue(outcome is SaleRecordOutcome.InventorySaved)
+            val updated = (outcome as SaleRecordOutcome.InventorySaved).updatedProduct
+            assertEquals(4, updated.stockQuantity)
+            assertTrue(updated.needsRestockAlert)
+            assertEquals(1, repo.sales.first().size)
+
+            val oversellOutcome = repo.recordSale(
+                SaleEntity(
+                    productId = saved.id,
+                    productName = saved.name,
+                    quantity = 5,
+                    unitPrice = 50.0,
+                    unitCost = 25.0,
+                    totalAmount = 250.0
+                )
+            )
+            assertTrue(oversellOutcome is SaleRecordOutcome.InsufficientStock)
             assertEquals(1, repo.sales.first().size)
         } finally {
             db.close()

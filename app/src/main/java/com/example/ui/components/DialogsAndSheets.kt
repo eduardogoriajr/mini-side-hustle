@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
@@ -43,13 +44,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BatchIngredientLine
@@ -76,18 +79,45 @@ fun QuickSaleSheet(
     products: List<ProductEntity>,
     currencySymbol: String,
     preselectedProduct: ProductEntity? = null,
+    isSubmitting: Boolean = false,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
+    onRestockProduct: (ProductEntity) -> Unit = {},
     onDismiss: () -> Unit,
     onConfirmSale: (product: ProductEntity?, customName: String, quantity: Int, unitPrice: Double, note: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val semantics = LocalHustleSemantics.current
+    val sortedProducts = remember(products) { products.sortedBy { it.isOutOfStock } }
+    val inStockProducts = remember(sortedProducts) { sortedProducts.filter { !it.isOutOfStock } }
+
     var useCustomItem by remember { mutableStateOf(products.isEmpty() && preselectedProduct == null) }
-    var selectedProduct by remember { mutableStateOf(preselectedProduct ?: products.firstOrNull()) }
+    var selectedProductId by remember {
+        mutableStateOf(
+            preselectedProduct?.takeIf { !it.isOutOfStock }?.id
+                ?: inStockProducts.firstOrNull()?.id
+        )
+    }
+    var tappedOutOfStockId by remember {
+        mutableStateOf(
+            preselectedProduct?.takeIf { it.isOutOfStock }?.id
+                ?: if (inStockProducts.isEmpty()) sortedProducts.firstOrNull()?.id else null
+        )
+    }
+
+    val selectedProduct = remember(sortedProducts, selectedProductId) {
+        selectedProductId?.let { id -> sortedProducts.find { it.id == id && !it.isOutOfStock } }
+    }
+    val tappedOutOfStock = remember(sortedProducts, tappedOutOfStockId) {
+        tappedOutOfStockId?.let { id -> sortedProducts.find { it.id == id && it.isOutOfStock } }
+    }
+
     var customName by remember { mutableStateOf("") }
-    var quantity by remember { mutableIntStateOf(1) }
-    var unitPriceText by remember(selectedProduct, useCustomItem) {
+    var quantityText by remember { mutableStateOf("1") }
+    var unitPriceText by remember(selectedProduct?.id, useCustomItem) {
         mutableStateOf(
             if (!useCustomItem && selectedProduct != null) {
-                selectedProduct!!.sellingPrice.toString()
+                formatEditableDecimal(selectedProduct.sellingPrice)
             } else {
                 ""
             }
@@ -96,11 +126,32 @@ fun QuickSaleSheet(
     var note by remember { mutableStateOf("") }
     var cashReceivedText by remember { mutableStateOf("") }
 
-    val parsedPrice = unitPriceText.toDoubleOrNull() ?: 0.0
+    LaunchedEffect(inStockProducts, sortedProducts, selectedProductId) {
+        if (selectedProductId != null && sortedProducts.none { it.id == selectedProductId }) {
+            val replacement = inStockProducts.firstOrNull()
+            selectedProductId = replacement?.id
+            if (replacement != null) {
+                unitPriceText = formatEditableDecimal(replacement.sellingPrice)
+            }
+        }
+    }
+
+    val quantity = quantityText.toIntOrNull() ?: 0
+    val unitLabel = if (!useCustomItem && selectedProduct != null) selectedProduct.unitLabel else "items"
+    val parsedPriceOrNull = unitPriceText.toDoubleOrNull()
+    val parsedPrice = parsedPriceOrNull ?: 0.0
     val total = parsedPrice * quantity
     val parsedCash = cashReceivedText.toDoubleOrNull()
-    val isValid = (useCustomItem && customName.isNotBlank() && parsedPrice > 0) ||
-        (!useCustomItem && selectedProduct != null && parsedPrice >= 0)
+    val availableStock = selectedProduct?.stockQuantity ?: 0
+    val exceedsStock = !useCustomItem && selectedProduct != null && quantity > availableStock
+    val isPriceInvalid = unitPriceText.isNotEmpty() && (parsedPriceOrNull == null || parsedPriceOrNull <= 0.0)
+    val isValid = !isSubmitting &&
+        quantity >= 1 &&
+        parsedPriceOrNull != null &&
+        parsedPriceOrNull > 0.0 && (
+            (useCustomItem && customName.isNotBlank()) ||
+                (!useCustomItem && selectedProduct != null && selectedProduct.canSell(quantity))
+            )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -124,20 +175,42 @@ fun QuickSaleSheet(
                 ) {
                     FilterChip(
                         selected = !useCustomItem,
-                        onClick = { useCustomItem = false },
+                        onClick = {
+                            useCustomItem = false
+                            onClearError()
+                        },
                         label = { Text("From Inventory") },
                         modifier = Modifier.testTag("sale_mode_inventory")
                     )
                     FilterChip(
                         selected = useCustomItem,
-                        onClick = { useCustomItem = true },
+                        onClick = {
+                            useCustomItem = true
+                            onClearError()
+                        },
                         label = { Text("Custom Item") },
                         modifier = Modifier.testTag("sale_mode_custom")
                     )
                 }
             }
 
-            if (!useCustomItem && products.isNotEmpty()) {
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = semantics.expenseContainer,
+                    border = BorderStroke(1.dp, semantics.expenseNegative.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantics.onExpenseContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (!useCustomItem && sortedProducts.isNotEmpty()) {
                 Text("Select Product", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier
@@ -145,41 +218,162 @@ fun QuickSaleSheet(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    products.forEach { product ->
-                        val isSelected = selectedProduct?.id == product.id
+                    sortedProducts.forEach { product ->
+                        val isOut = product.isOutOfStock
+                        val isSelected = !isOut && selectedProduct?.id == product.id
+                        val isTappedOut = isOut && tappedOutOfStock?.id == product.id
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            color = when {
+                                isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                isOut -> MaterialTheme.colorScheme.surfaceContainerLow
+                                else -> MaterialTheme.colorScheme.surfaceContainer
+                            },
                             border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                width = if (isSelected || isTappedOut) 1.5.dp else 1.dp,
+                                color = when {
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    isTappedOut -> semantics.expenseNegative
+                                    isOut -> semantics.expenseNegative.copy(alpha = 0.35f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                }
                             ),
                             modifier = Modifier
+                                .testTag("sale_product_${product.id}")
                                 .clickable {
-                                    selectedProduct = product
-                                    unitPriceText = product.sellingPrice.toString()
+                                    onClearError()
+                                    if (isOut) {
+                                        tappedOutOfStockId = product.id
+                                    } else {
+                                        tappedOutOfStockId = null
+                                        selectedProductId = product.id
+                                        unitPriceText = formatEditableDecimal(product.sellingPrice)
+                                        val currentQty = quantityText.toIntOrNull() ?: 1
+                                        if (currentQty > product.stockQuantity) {
+                                            quantityText = product.stockQuantity.coerceAtLeast(1).toString()
+                                        }
+                                    }
                                 }
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                Text(
-                                    text = product.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = product.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isOut) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isOut) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = semantics.expenseContainer
+                                        ) {
+                                            Text(
+                                                "Out",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = semantics.onExpenseContainer,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = "${formatCurrency(product.sellingPrice, currencySymbol)} • ${product.stockQuantity} ${product.unitLabel}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isOut) semantics.expenseNegative else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
                 }
-            } else {
+
+                if (inStockProducts.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = semantics.expenseContainer.copy(alpha = 0.75f),
+                        border = BorderStroke(1.dp, semantics.expenseNegative.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "All inventory products are out of stock.",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = semantics.onExpenseContainer
+                            )
+                            Text(
+                                text = "Restock a product to sell from inventory, or switch to Custom Item for a one-off sale.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantics.onExpenseContainer.copy(alpha = 0.9f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                tappedOutOfStock?.let { target ->
+                                    Button(
+                                        onClick = { onRestockProduct(target) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("sale_restock_button")
+                                    ) {
+                                        Text("Restock ${target.name}")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { useCustomItem = true },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Custom Item")
+                                }
+                            }
+                        }
+                    }
+                } else if (tappedOutOfStock != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = semantics.expenseContainer.copy(alpha = 0.75f),
+                        border = BorderStroke(1.dp, semantics.expenseNegative.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${tappedOutOfStock.name} is out of stock",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = semantics.onExpenseContainer
+                                )
+                                Text(
+                                    text = "Restock before recording a sale for this item.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantics.onExpenseContainer.copy(alpha = 0.9f)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = { onRestockProduct(tappedOutOfStock) },
+                                modifier = Modifier.testTag("sale_restock_button")
+                            ) {
+                                Text("Restock", color = semantics.onExpenseContainer, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            } else if (useCustomItem) {
                 OutlinedTextField(
                     value = customName,
-                    onValueChange = { customName = it },
+                    onValueChange = {
+                        customName = it
+                        onClearError()
+                    },
                     label = { Text("Item Name (e.g., Graham Balls Box)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
@@ -189,176 +383,309 @@ fun QuickSaleSheet(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (useCustomItem || selectedProduct != null) {
                 OutlinedTextField(
                     value = unitPriceText,
-                    onValueChange = { unitPriceText = it },
-                    label = { Text("Price ($currencySymbol)") },
+                    onValueChange = {
+                        unitPriceText = sanitizeDecimalInput(it)
+                        onClearError()
+                    },
+                    label = { Text("Unit Price ($currencySymbol per $unitLabel)") },
                     singleLine = true,
+                    isError = isPriceInvalid,
+                    supportingText = if (isPriceInvalid) {
+                        { Text("Enter a unit price above 0.") }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .testTag("sale_price_input")
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        IconButton(
-                            onClick = { if (quantity > 1) quantity-- },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("sale_qty_minus")
-                        ) {
-                            Icon(Icons.Default.Remove, contentDescription = "Decrease quantity")
-                        }
-                        Text(
-                            text = quantity.toString(),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        )
-                        IconButton(
-                            onClick = { quantity++ },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("sale_qty_plus")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = "Increase quantity")
-                        }
-                    }
-                }
-            }
-
-            if (!useCustomItem && selectedProduct != null && quantity > selectedProduct!!.stockQuantity) {
-                Text(
-                    text = "Note: Selling $quantity exceeds current stock (${selectedProduct!!.stockQuantity}). Stock will drop to 0.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalHustleSemantics.current.warningAmber
-                )
-            }
-
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = { Text("Note or Buyer (Optional)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = cashReceivedText,
-                    onValueChange = { cashReceivedText = it },
-                    label = { Text("Cash Received (Optional)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("sale_cash_received_input")
-                )
-                if (total > 0.0) {
-                    OutlinedButton(
-                        onClick = {
-                            cashReceivedText = String.format(Locale.US, "%.2f", total)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .height(54.dp)
-                            .testTag("sale_exact_cash_button")
-                    ) {
-                        Text("Exact")
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = LocalHustleSemantics.current.profitContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val unitCost = if (!useCustomItem && selectedProduct != null) selectedProduct!!.costPrice else 0.0
-                val marginPct = if (total > 0.0 && unitCost > 0.0) ((total - unitCost * quantity) / total) * 100.0 else null
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Text("Quantity ($unitLabel)", style = MaterialTheme.typography.labelLarge)
+                        if (!useCustomItem && selectedProduct != null) {
+                            val stockColor = when {
+                                selectedProduct.isOutOfStock -> semantics.expenseNegative
+                                selectedProduct.isLowStock -> semantics.warningAmber
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             Text(
-                                "Sale Total",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LocalHustleSemantics.current.onProfitContainer
+                                text = "${selectedProduct.stockQuantity} $unitLabel in stock",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = stockColor
                             )
-                            if (marginPct != null) {
-                                Text(
-                                    String.format(
-                                        Locale.US,
-                                        "Unit cost guide %s • %.0f%% est. margin",
-                                        formatCurrency(unitCost, currencySymbol),
-                                        marginPct
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LocalHustleSemantics.current.onProfitContainer.copy(alpha = 0.85f)
-                                )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    onClearError()
+                                    val maxAllowed = if (!useCustomItem && selectedProduct != null) selectedProduct.stockQuantity else 999999
+                                    val next = (quantity - 1).coerceIn(1, maxAllowed.coerceAtLeast(1))
+                                    quantityText = next.toString()
+                                },
+                                enabled = quantity > 1,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(52.dp)
+                                    .testTag("sale_qty_minus")
+                            ) {
+                                Icon(Icons.Default.Remove, contentDescription = "Decrease quantity")
                             }
                         }
-                        Text(
-                            formatCurrency(total, currencySymbol),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = LocalHustleSemantics.current.onProfitContainer,
-                            fontWeight = FontWeight.Bold
+
+                        OutlinedTextField(
+                            value = quantityText,
+                            onValueChange = { input ->
+                                onClearError()
+                                quantityText = input.filter { it.isDigit() }.take(6)
+                            },
+                            placeholder = {
+                                Text(
+                                    "1",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center
+                                )
+                            },
+                            textStyle = MaterialTheme.typography.titleLarge.copy(
+                                textAlign = TextAlign.Center,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            singleLine = true,
+                            isError = (quantityText.isNotEmpty() && quantity < 1) || exceedsStock,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sale_qty_input")
                         )
+
+                        val canIncrease = useCustomItem || (selectedProduct != null && quantity < selectedProduct.stockQuantity)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    onClearError()
+                                    val maxAllowed = if (!useCustomItem && selectedProduct != null) selectedProduct.stockQuantity else 999999
+                                    val next = (quantity + 1).coerceAtMost(maxAllowed)
+                                    quantityText = next.toString()
+                                },
+                                enabled = canIncrease,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(52.dp)
+                                    .testTag("sale_qty_plus")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Increase quantity")
+                            }
+                        }
                     }
-                    if (parsedCash != null && total > 0.0) {
-                        val diff = parsedCash - total
-                        HorizontalDivider(
-                            color = LocalHustleSemantics.current.onProfitContainer.copy(alpha = 0.2f)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(1, 5, 10, 12, 20).forEach { preset ->
+                            val presetAllowed = useCustomItem || (selectedProduct != null && preset <= selectedProduct.stockQuantity)
+                            FilterChip(
+                                selected = quantity == preset,
+                                enabled = presetAllowed,
+                                onClick = {
+                                    onClearError()
+                                    quantityText = preset.toString()
+                                },
+                                label = { Text(preset.toString()) },
+                                modifier = Modifier.testTag("sale_qty_preset_$preset")
+                            )
+                        }
+                        if (!useCustomItem && selectedProduct != null && selectedProduct.stockQuantity > 0) {
+                            val allStock = selectedProduct.stockQuantity
+                            FilterChip(
+                                selected = quantity == allStock,
+                                onClick = {
+                                    onClearError()
+                                    quantityText = allStock.toString()
+                                },
+                                label = { Text("All ($allStock)") },
+                                modifier = Modifier.testTag("sale_qty_preset_all")
+                            )
+                        }
+                    }
+
+                    if (quantityText.isNotEmpty() && quantity < 1) {
+                        Text(
+                            text = "Enter a quantity of at least 1.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
+                    } else if (exceedsStock) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = semantics.expenseContainer.copy(alpha = 0.75f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Only ${selectedProduct.stockQuantity} ${selectedProduct.unitLabel} in stock. Reduce quantity or restock first.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantics.onExpenseContainer
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { quantityText = selectedProduct.stockQuantity.toString() },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("sale_use_max_button")
+                                    ) {
+                                        Text("Use max (${selectedProduct.stockQuantity})")
+                                    }
+                                    TextButton(
+                                        onClick = { onRestockProduct(selectedProduct) },
+                                        modifier = Modifier.testTag("sale_restock_inline_button")
+                                    ) {
+                                        Text("Restock", color = semantics.onExpenseContainer)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note or Buyer (Optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = cashReceivedText,
+                        onValueChange = { cashReceivedText = sanitizeDecimalInput(it) },
+                        label = { Text("Cash Received (Optional)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sale_cash_received_input")
+                    )
+                    if (total > 0.0) {
+                        OutlinedButton(
+                            onClick = {
+                                cashReceivedText = String.format(Locale.US, "%.2f", total)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("sale_exact_cash_button")
+                        ) {
+                            Text("Exact")
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = semantics.profitContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val unitCost = if (!useCustomItem && selectedProduct != null) selectedProduct.costPrice else 0.0
+                    val marginPct = if (total > 0.0 && unitCost > 0.0) ((total - unitCost * quantity) / total) * 100.0 else null
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (diff >= 0.0) "Change to Give" else "Short by",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (diff >= 0.0) {
-                                    LocalHustleSemantics.current.onProfitContainer
-                                } else {
-                                    LocalHustleSemantics.current.expenseNegative
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Sale Total",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = semantics.onProfitContainer
+                                )
+                                if (marginPct != null) {
+                                    Text(
+                                        String.format(
+                                            Locale.US,
+                                            "Unit cost guide %s • %.0f%% est. margin",
+                                            formatCurrency(unitCost, currencySymbol),
+                                            marginPct
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = semantics.onProfitContainer.copy(alpha = 0.85f)
+                                    )
                                 }
-                            )
+                            }
                             Text(
-                                text = formatCurrency(kotlin.math.abs(diff), currencySymbol),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (diff >= 0.0) {
-                                    LocalHustleSemantics.current.onProfitContainer
-                                } else {
-                                    LocalHustleSemantics.current.expenseNegative
-                                }
+                                formatCurrency(total, currencySymbol),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = semantics.onProfitContainer,
+                                fontWeight = FontWeight.Bold
                             )
+                        }
+                        if (parsedCash != null && total > 0.0) {
+                            val diff = parsedCash - total
+                            HorizontalDivider(
+                                color = semantics.onProfitContainer.copy(alpha = 0.2f)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (diff >= 0.0) "Change to Give" else "Short by",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (diff >= 0.0) {
+                                        semantics.onProfitContainer
+                                    } else {
+                                        semantics.expenseNegative
+                                    }
+                                )
+                                Text(
+                                    text = formatCurrency(kotlin.math.abs(diff), currencySymbol),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (diff >= 0.0) {
+                                        semantics.onProfitContainer
+                                    } else {
+                                        semantics.expenseNegative
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -382,7 +709,15 @@ fun QuickSaleSheet(
             ) {
                 Icon(Icons.Default.Check, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Save Sale")
+                Text(
+                    when {
+                        isSubmitting -> "Saving..."
+                        exceedsStock -> "Not enough stock"
+                        !useCustomItem && selectedProduct == null -> "Select an in-stock item"
+                        quantity >= 1 -> "Save Sale • $quantity $unitLabel"
+                        else -> "Save Sale"
+                    }
+                )
             }
         }
     }
@@ -460,7 +795,7 @@ fun QuickExpenseSheet(
 
             OutlinedTextField(
                 value = amountText,
-                onValueChange = { amountText = it },
+                onValueChange = { amountText = sanitizeDecimalInput(it) },
                 label = { Text("Amount ($currencySymbol)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -533,16 +868,23 @@ fun ProductEditorSheet(
         stockQuantity: Int,
         lowStockThreshold: Int,
         batchYield: Int,
-        batchIngredientsData: String
+        batchIngredientsData: String,
+        logExpenseAmount: Double?,
+        logExpenseCategory: String
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val semantics = LocalHustleSemantics.current
+    val isNewProduct = existingProduct == null
     var name by remember { mutableStateOf(existingProduct?.name ?: "") }
     var category by remember { mutableStateOf(existingProduct?.category ?: PRODUCT_CATEGORIES.first()) }
     var unitLabel by remember { mutableStateOf(existingProduct?.unitLabel ?: "pcs") }
-    var sellingPriceText by remember { mutableStateOf(existingProduct?.sellingPrice?.toString() ?: "") }
-    var costPriceText by remember { mutableStateOf(existingProduct?.costPrice?.takeIf { it > 0 }?.toString() ?: "") }
+    var sellingPriceText by remember {
+        mutableStateOf(existingProduct?.sellingPrice?.let { formatEditableDecimal(it) } ?: "")
+    }
+    var costPriceText by remember {
+        mutableStateOf(existingProduct?.costPrice?.takeIf { it > 0 }?.let { formatEditableDecimal(it) } ?: "")
+    }
     var stockText by remember { mutableStateOf(existingProduct?.stockQuantity?.toString() ?: "10") }
     var thresholdText by remember { mutableStateOf(existingProduct?.lowStockThreshold?.toString() ?: "5") }
 
@@ -552,14 +894,18 @@ fun ProductEditorSheet(
     var showBatchCalc by remember { mutableStateOf(decodedSaved.isNotEmpty()) }
     var batchYieldText by remember {
         mutableStateOf(
-            (existingProduct?.batchYield?.takeIf { it > 1 } ?: 12).toString()
+            if (decodedSaved.isNotEmpty()) {
+                (existingProduct?.batchYield?.coerceAtLeast(1) ?: 12).toString()
+            } else {
+                (existingProduct?.batchYield?.takeIf { it > 1 } ?: 12).toString()
+            }
         )
     }
     val ingredientRows = remember(existingProduct?.id) {
         mutableStateListOf<EditableIngredientRow>().apply {
             if (decodedSaved.isNotEmpty()) {
                 decodedSaved.forEach { line ->
-                    add(EditableIngredientRow(line.name, if (line.cost > 0) line.cost.toString() else ""))
+                    add(EditableIngredientRow(line.name, if (line.cost > 0) formatEditableDecimal(line.cost) else ""))
                 }
             } else {
                 add(EditableIngredientRow("", ""))
@@ -570,9 +916,31 @@ fun ProductEditorSheet(
     val batchYield = (batchYieldText.toIntOrNull() ?: 1).coerceAtLeast(1)
     val batchTotalCost = ingredientRows.sumOf { it.costText.toDoubleOrNull() ?: 0.0 }
     val calculatedUnitCost = if (batchTotalCost > 0.0) batchTotalCost / batchYield else 0.0
+    val manualUnitCost = costPriceText.toDoubleOrNull() ?: 0.0
+    val effectiveUnitCost = if (manualUnitCost > 0.0) manualUnitCost else calculatedUnitCost
+    val stockQty = stockText.toIntOrNull() ?: 0
+
+    val suggestedBatchExpense = when {
+        batchTotalCost > 0.0 -> batchTotalCost
+        effectiveUnitCost > 0.0 && stockQty > 0 -> effectiveUnitCost * stockQty
+        else -> 0.0
+    }
+    var logBatchExpense by remember { mutableStateOf(false) }
+    var expenseAmountText by remember { mutableStateOf("") }
+    var expenseAmountEdited by remember { mutableStateOf(false) }
+    var expenseCategory by remember { mutableStateOf("Ingredients") }
+
+    LaunchedEffect(suggestedBatchExpense, logBatchExpense) {
+        if (logBatchExpense && !expenseAmountEdited && suggestedBatchExpense > 0.0) {
+            expenseAmountText = formatEditableDecimal(suggestedBatchExpense)
+        }
+    }
+
+    val parsedExpenseAmount = expenseAmountText.toDoubleOrNull() ?: 0.0
+    val expenseValid = !isNewProduct || !logBatchExpense || parsedExpenseAmount > 0.0
 
     val sellingPrice = sellingPriceText.toDoubleOrNull()
-    val isValid = name.isNotBlank() && sellingPrice != null && sellingPrice >= 0.0
+    val isValid = name.isNotBlank() && sellingPrice != null && sellingPrice >= 0.0 && expenseValid
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -625,7 +993,7 @@ fun ProductEditorSheet(
             ) {
                 OutlinedTextField(
                     value = sellingPriceText,
-                    onValueChange = { sellingPriceText = it },
+                    onValueChange = { sellingPriceText = sanitizeDecimalInput(it) },
                     label = { Text("Selling Price ($currencySymbol)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -635,8 +1003,11 @@ fun ProductEditorSheet(
                 )
                 OutlinedTextField(
                     value = costPriceText,
-                    onValueChange = { costPriceText = it },
+                    onValueChange = { costPriceText = sanitizeDecimalInput(it) },
                     label = { Text("Unit Cost Guide ($currencySymbol)") },
+                    placeholder = if (calculatedUnitCost > 0.0) {
+                        { Text(formatEditableDecimal(calculatedUnitCost)) }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
@@ -677,7 +1048,11 @@ fun ProductEditorSheet(
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    "Figure out what 1 item costs to make • Pricing only",
+                                    if (isNewProduct) {
+                                        "Find cost per item • Optional expense log below"
+                                    } else {
+                                        "Figure out what 1 item costs to make"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -716,7 +1091,11 @@ fun ProductEditorSheet(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        "Guide only — log your actual ingredient & supply receipts in Log Expense so nothing gets counted twice.",
+                                        if (isNewProduct) {
+                                            "Calculates your cost per $unitLabel. Toggle \"Log batch as expense\" below if you bought these ingredients for this batch."
+                                        } else {
+                                            "Guide only — editing a product never adds an expense. To restock and log a new batch, use Update Stock."
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -725,7 +1104,7 @@ fun ProductEditorSheet(
 
                             OutlinedTextField(
                                 value = batchYieldText,
-                                onValueChange = { batchYieldText = it.filter { ch -> ch.isDigit() } },
+                                onValueChange = { batchYieldText = it.filter { ch -> ch.isDigit() }.take(6) },
                                 label = { Text("Batch Yield (how many $unitLabel this batch makes)") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -755,7 +1134,7 @@ fun ProductEditorSheet(
                                     OutlinedTextField(
                                         value = row.costText,
                                         onValueChange = { updated ->
-                                            ingredientRows[idx] = row.copy(costText = updated)
+                                            ingredientRows[idx] = row.copy(costText = sanitizeDecimalInput(updated))
                                         },
                                         label = { Text(currencySymbol) },
                                         singleLine = true,
@@ -843,13 +1222,23 @@ fun ProductEditorSheet(
                                         Spacer(Modifier.height(2.dp))
                                         OutlinedButton(
                                             onClick = {
-                                                costPriceText = String.format(Locale.US, "%.2f", calculatedUnitCost)
+                                                costPriceText = formatEditableDecimal(calculatedUnitCost)
                                             },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("apply_unit_cost_button")
                                         ) {
                                             Text("Use ${formatCurrency(calculatedUnitCost, currencySymbol)} as Unit Cost Guide")
+                                        }
+                                        if (stockQty != batchYield) {
+                                            OutlinedButton(
+                                                onClick = { stockText = batchYield.toString() },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("apply_yield_as_stock_button")
+                                            ) {
+                                                Text("Set Current Stock to $batchYield $unitLabel")
+                                            }
                                         }
                                         if (suggestedPrice > calculatedUnitCost) {
                                             TextButton(
@@ -877,7 +1266,7 @@ fun ProductEditorSheet(
             ) {
                 OutlinedTextField(
                     value = stockText,
-                    onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
+                    onValueChange = { stockText = it.filter { ch -> ch.isDigit() }.take(6) },
                     label = { Text("Current Stock") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -887,8 +1276,8 @@ fun ProductEditorSheet(
                 )
                 OutlinedTextField(
                     value = thresholdText,
-                    onValueChange = { thresholdText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Alert Below") },
+                    onValueChange = { thresholdText = it.filter { ch -> ch.isDigit() }.take(6) },
+                    label = { Text("Alert at ≤") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
@@ -911,6 +1300,93 @@ fun ProductEditorSheet(
                 }
             }
 
+            if (isNewProduct && suggestedBatchExpense > 0.0) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (logBatchExpense) semantics.expenseNegative.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = if (logBatchExpense) semantics.expenseNegative else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text("Log batch as expense", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Suggested ${formatCurrency(suggestedBatchExpense, currencySymbol)} · Optional",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = logBatchExpense,
+                                onCheckedChange = { checked ->
+                                    logBatchExpense = checked
+                                    if (checked && !expenseAmountEdited) {
+                                        expenseAmountText = formatEditableDecimal(suggestedBatchExpense)
+                                    }
+                                },
+                                modifier = Modifier.testTag("product_log_expense_switch")
+                            )
+                        }
+
+                        AnimatedVisibility(visible = logBatchExpense) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = expenseAmountText,
+                                    onValueChange = {
+                                        expenseAmountEdited = true
+                                        expenseAmountText = sanitizeDecimalInput(it)
+                                    },
+                                    label = { Text("Expense Amount ($currencySymbol)") },
+                                    singleLine = true,
+                                    isError = parsedExpenseAmount <= 0.0,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("product_expense_amount_input")
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf("Ingredients", "Packaging", "Other").forEach { cat ->
+                                        FilterChip(
+                                            selected = expenseCategory == cat,
+                                            onClick = { expenseCategory = cat },
+                                            label = { Text(cat) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = {
@@ -928,11 +1404,13 @@ fun ProductEditorSheet(
                         category,
                         unitLabel,
                         sellingPrice ?: 0.0,
-                        costPriceText.toDoubleOrNull() ?: 0.0,
-                        stockText.toIntOrNull() ?: 0,
+                        effectiveUnitCost,
+                        stockQty,
                         thresholdText.toIntOrNull() ?: 5,
                         batchYield,
-                        encodedBatch
+                        encodedBatch,
+                        if (isNewProduct && logBatchExpense && parsedExpenseAmount > 0.0) parsedExpenseAmount else null,
+                        expenseCategory
                     )
                 },
                 enabled = isValid,
@@ -943,22 +1421,72 @@ fun ProductEditorSheet(
             ) {
                 Icon(Icons.Default.Check, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (existingProduct == null) "Add to Inventory" else "Save Changes")
+                Text(
+                    when {
+                        !isNewProduct -> "Save Changes"
+                        logBatchExpense && parsedExpenseAmount > 0.0 -> "Add & Log ${formatCurrency(parsedExpenseAmount, currencySymbol)}"
+                        else -> "Add to Inventory"
+                    }
+                )
             }
         }
     }
 }
 
+enum class StockAdjustmentMode(val label: String) {
+    ADD("Add Stock"),
+    REMOVE("Remove"),
+    SET("Set Count")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RestockSheet(
+fun UpdateStockSheet(
     product: ProductEntity,
+    currencySymbol: String,
     onDismiss: () -> Unit,
-    onConfirmRestock: (addedQty: Int) -> Unit
+    onConfirmUpdate: (
+        mode: StockAdjustmentMode,
+        enteredQty: Int,
+        resultingStock: Int,
+        logExpenseAmount: Double?,
+        logExpenseCategory: String
+    ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var addedQtyText by remember { mutableStateOf("10") }
-    val qtyInt = addedQtyText.toIntOrNull() ?: 0
+    val semantics = LocalHustleSemantics.current
+    var mode by remember { mutableStateOf(StockAdjustmentMode.ADD) }
+    var qtyText by remember { mutableStateOf("10") }
+    var logRestockExpense by remember { mutableStateOf(false) }
+    var expenseAmountText by remember { mutableStateOf("") }
+    var expenseAmountEdited by remember { mutableStateOf(false) }
+    var expenseCategory by remember { mutableStateOf("Ingredients") }
+
+    val qtyInt = qtyText.toIntOrNull() ?: 0
+    val suggestedRestockCost = if (mode == StockAdjustmentMode.ADD && product.costPrice > 0.0 && qtyInt > 0) {
+        product.costPrice * qtyInt
+    } else {
+        0.0
+    }
+    LaunchedEffect(suggestedRestockCost, logRestockExpense, mode) {
+        if (mode == StockAdjustmentMode.ADD && logRestockExpense && !expenseAmountEdited && suggestedRestockCost > 0.0) {
+            expenseAmountText = formatEditableDecimal(suggestedRestockCost)
+        }
+    }
+    val parsedExpenseAmount = expenseAmountText.toDoubleOrNull() ?: 0.0
+    val expenseValid = mode != StockAdjustmentMode.ADD || !logRestockExpense || parsedExpenseAmount > 0.0
+
+    val resultingStock = when (mode) {
+        StockAdjustmentMode.ADD -> product.stockQuantity + qtyInt
+        StockAdjustmentMode.REMOVE -> (product.stockQuantity - qtyInt).coerceAtLeast(0)
+        StockAdjustmentMode.SET -> qtyInt.coerceAtLeast(0)
+    }
+    val delta = resultingStock - product.stockQuantity
+    val isValid = expenseValid && when (mode) {
+        StockAdjustmentMode.ADD -> qtyInt > 0
+        StockAdjustmentMode.REMOVE -> qtyInt > 0 && product.stockQuantity > 0
+        StockAdjustmentMode.SET -> qtyText.isNotEmpty() && resultingStock != product.stockQuantity
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -968,58 +1496,311 @@ fun RestockSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Restock ${product.name}", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "Current stock: ${product.stockQuantity} ${product.unitLabel}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Update Stock", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "${product.name} · Current: ${product.stockQuantity} ${product.unitLabel}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(5, 10, 20, 50).forEach { preset ->
+                StockAdjustmentMode.entries.forEach { option ->
                     FilterChip(
-                        selected = qtyInt == preset,
-                        onClick = { addedQtyText = preset.toString() },
-                        label = { Text("+$preset") }
+                        selected = mode == option,
+                        onClick = {
+                            mode = option
+                            qtyText = when (option) {
+                                StockAdjustmentMode.ADD -> "10"
+                                StockAdjustmentMode.REMOVE -> "1"
+                                StockAdjustmentMode.SET -> product.stockQuantity.toString()
+                            }
+                        },
+                        label = { Text(option.label) },
+                        modifier = Modifier.testTag("stock_mode_${option.name.lowercase()}")
                     )
                 }
             }
 
-            OutlinedTextField(
-                value = addedQtyText,
-                onValueChange = { input ->
-                    addedQtyText = input.filter { it.isDigit() }
-                },
-                label = { Text("Quantity to Add (${product.unitLabel})") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("restock_qty_input")
-            )
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val presets = when (mode) {
+                    StockAdjustmentMode.ADD -> listOf(5, 10, 20, 50)
+                    StockAdjustmentMode.REMOVE -> listOf(1, 2, 5, 10)
+                    StockAdjustmentMode.SET -> listOf(0, 10, 20, 50)
+                }
+                presets.forEach { preset ->
+                    val label = when (mode) {
+                        StockAdjustmentMode.ADD -> "+$preset"
+                        StockAdjustmentMode.REMOVE -> "-$preset"
+                        StockAdjustmentMode.SET -> if (preset == 0) "0 (Out)" else "$preset"
+                    }
+                    FilterChip(
+                        selected = qtyText.isNotEmpty() && qtyInt == preset,
+                        onClick = { qtyText = preset.toString() },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    IconButton(
+                        onClick = {
+                            val minVal = if (mode == StockAdjustmentMode.SET) 0 else 1
+                            qtyText = (qtyInt - 1).coerceAtLeast(minVal).toString()
+                        },
+                        enabled = qtyInt > if (mode == StockAdjustmentMode.SET) 0 else 1,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(52.dp)
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Decrease value")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = qtyText,
+                    onValueChange = { input ->
+                        qtyText = input.filter { it.isDigit() }.take(6)
+                    },
+                    label = {
+                        Text(
+                            when (mode) {
+                                StockAdjustmentMode.ADD -> "Add (${product.unitLabel})"
+                                StockAdjustmentMode.REMOVE -> "Remove (${product.unitLabel})"
+                                StockAdjustmentMode.SET -> "New Count (${product.unitLabel})"
+                            }
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.titleLarge.copy(
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("restock_qty_input")
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    IconButton(
+                        onClick = { qtyText = (qtyInt + 1).coerceAtMost(999999).toString() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(52.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Increase value")
+                    }
+                }
+            }
+
+            val previewContainer = when {
+                delta > 0 -> semantics.profitContainer
+                delta < 0 -> semantics.warningContainer
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val previewContent = when {
+                delta > 0 -> semantics.onProfitContainer
+                delta < 0 -> semantics.onWarningContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = previewContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${product.stockQuantity} → $resultingStock ${product.unitLabel}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = previewContent
+                    )
+                    Text(
+                        text = when {
+                            delta > 0 -> "+$delta"
+                            delta < 0 -> "$delta"
+                            else -> "No change"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = previewContent
+                    )
+                }
+            }
+
+            if (mode == StockAdjustmentMode.ADD) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (logRestockExpense) semantics.expenseNegative.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = if (logRestockExpense) semantics.expenseNegative else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text("Log restock as expense", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        if (suggestedRestockCost > 0.0) {
+                                            "Est. ${formatCurrency(suggestedRestockCost, currencySymbol)} ($qtyInt × ${formatCurrency(product.costPrice, currencySymbol)})"
+                                        } else {
+                                            "Optional — enter what you spent"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = logRestockExpense,
+                                onCheckedChange = { checked ->
+                                    logRestockExpense = checked
+                                    if (checked && !expenseAmountEdited && suggestedRestockCost > 0.0) {
+                                        expenseAmountText = formatEditableDecimal(suggestedRestockCost)
+                                    }
+                                },
+                                modifier = Modifier.testTag("restock_log_expense_switch")
+                            )
+                        }
+
+                        AnimatedVisibility(visible = logRestockExpense) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = expenseAmountText,
+                                    onValueChange = {
+                                        expenseAmountEdited = true
+                                        expenseAmountText = sanitizeDecimalInput(it)
+                                    },
+                                    label = { Text("Expense Amount ($currencySymbol)") },
+                                    singleLine = true,
+                                    isError = parsedExpenseAmount <= 0.0,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("restock_expense_amount_input")
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf("Ingredients", "Packaging", "Other").forEach { cat ->
+                                        FilterChip(
+                                            selected = expenseCategory == cat,
+                                            onClick = { expenseCategory = cat },
+                                            label = { Text(cat) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Text(
-                "Updates stock count only. Log any new ingredient or supply receipts separately via Log Expense.",
+                text = when (mode) {
+                    StockAdjustmentMode.ADD -> if (logRestockExpense) {
+                        "Updates stock and logs the receipt above in your ledger."
+                    } else {
+                        "Updates stock only. Turn on the toggle above to log this batch's cost."
+                    }
+                    StockAdjustmentMode.REMOVE -> when {
+                        product.stockQuantity == 0 -> "Already at 0 ${product.unitLabel} — nothing to remove."
+                        qtyInt > product.stockQuantity -> "Will cap at 0. For spoilage, samples, or miscounts — does not record a sale."
+                        else -> "For spoilage, samples, or miscounts — does not record a sale."
+                    }
+                    StockAdjustmentMode.SET -> "Replaces the current count after a physical recount — does not record a sale or expense."
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Button(
-                onClick = { onConfirmRestock(qtyInt) },
-                enabled = qtyInt > 0,
+                onClick = {
+                    val expenseOut = if (mode == StockAdjustmentMode.ADD && logRestockExpense && parsedExpenseAmount > 0.0) {
+                        parsedExpenseAmount
+                    } else {
+                        null
+                    }
+                    onConfirmUpdate(mode, qtyInt, resultingStock, expenseOut, expenseCategory)
+                },
+                enabled = isValid,
+                colors = if (mode == StockAdjustmentMode.REMOVE) {
+                    ButtonDefaults.buttonColors(containerColor = semantics.warningAmber)
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
                     .testTag("confirm_restock_button")
             ) {
-                Text("Add +$qtyInt ${product.unitLabel}")
+                Text(
+                    when (mode) {
+                        StockAdjustmentMode.ADD -> if (logRestockExpense && parsedExpenseAmount > 0.0) {
+                            "Add +$qtyInt ${product.unitLabel} & Log ${formatCurrency(parsedExpenseAmount, currencySymbol)}"
+                        } else {
+                            "Add +$qtyInt ${product.unitLabel}"
+                        }
+                        StockAdjustmentMode.REMOVE -> "Remove ${product.stockQuantity - resultingStock} ${product.unitLabel}"
+                        StockAdjustmentMode.SET -> "Set Stock to $resultingStock ${product.unitLabel}"
+                    }
+                )
             }
         }
     }

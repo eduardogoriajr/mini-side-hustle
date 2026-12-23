@@ -66,6 +66,7 @@ import com.example.ui.components.formatTimestamp
 import com.example.ui.state.DashboardPeriod
 import com.example.ui.state.HustleUiState
 import com.example.ui.theme.LocalHustleSemantics
+import java.util.Locale
 
 sealed interface RecentActivityItem {
     val timestamp: Long
@@ -306,14 +307,24 @@ fun DashboardScreen(
 
             item {
                 AnimatedVisibility(visible = uiState.lowStockProducts.isNotEmpty()) {
-                    val lowCount = uiState.lowStockProducts.size
+                    val outCount = uiState.lowStockProducts.count { it.isOutOfStock }
+                    val lowOnlyCount = uiState.lowStockProducts.size - outCount
+                    val hasOut = outCount > 0
+                    val bannerTitle = when {
+                        outCount > 0 && lowOnlyCount > 0 -> "$outCount out of stock · $lowOnlyCount low"
+                        outCount > 0 -> "$outCount ${if (outCount == 1) "item" else "items"} out of stock"
+                        else -> "$lowOnlyCount ${if (lowOnlyCount == 1) "item" else "items"} low on stock"
+                    }
+                    val bannerContainer = if (hasOut) semantics.expenseContainer else semantics.warningContainer
+                    val bannerContent = if (hasOut) semantics.onExpenseContainer else semantics.onWarningContainer
+                    val bannerAccent = if (hasOut) semantics.expenseNegative else semantics.warningAmber
                     val previewNames = uiState.lowStockProducts.take(2).joinToString(", ") {
                         "${it.name} (${it.stockQuantity})"
                     }
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = semantics.warningContainer,
-                        border = BorderStroke(1.dp, semantics.warningAmber.copy(alpha = 0.35f)),
+                        color = bannerContainer,
+                        border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onOpenStockClick)
@@ -329,26 +340,26 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(semantics.warningAmber.copy(alpha = 0.16f)),
+                                    .background(bannerAccent.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Outlined.WarningAmber,
-                                    contentDescription = "Low stock warning",
-                                    tint = semantics.warningAmber
+                                    contentDescription = bannerTitle,
+                                    tint = bannerAccent
                                 )
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "$lowCount ${if (lowCount == 1) "item" else "items"} low on stock",
+                                    text = bannerTitle,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = semantics.onWarningContainer
+                                    color = bannerContent
                                 )
                                 Text(
                                     text = previewNames,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = semantics.onWarningContainer.copy(alpha = 0.85f),
+                                    color = bannerContent.copy(alpha = 0.85f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -356,7 +367,7 @@ fun DashboardScreen(
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = "Go to stock",
-                                tint = semantics.onWarningContainer
+                                tint = bannerContent
                             )
                         }
                     }
@@ -455,7 +466,7 @@ fun DashboardScreen(
                                     color = if (positive) semantics.profitContainer else semantics.expenseContainer
                                 ) {
                                     Text(
-                                        text = String.format("%+.0f%%", pct),
+                                        text = String.format(Locale.US, "%+.0f%%", pct),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (positive) semantics.onProfitContainer else semantics.onExpenseContainer,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

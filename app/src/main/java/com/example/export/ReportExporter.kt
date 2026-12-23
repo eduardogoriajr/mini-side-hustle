@@ -135,6 +135,7 @@ object ReportExporter {
 
     fun writePdf(outputStream: OutputStream, payload: ReportPayload) {
         val pdf = PdfDocument()
+        try {
         val pageWidth = 595
         val pageHeight = 842
         val margin = 42f
@@ -268,12 +269,14 @@ object ReportExporter {
 
         pdf.finishPage(page)
         pdf.writeTo(outputStream)
-        pdf.close()
         outputStream.flush()
+        } finally {
+            pdf.close()
+        }
     }
 
     private fun csvEscape(value: String): String {
-        val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n')
+        val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
         return if (needsQuotes) {
             "\"${value.replace("\"", "\"\"")}\""
         } else {
@@ -282,16 +285,18 @@ object ReportExporter {
     }
 
     private fun formatPlainNumber(amount: Double): String {
-        return String.format(Locale.US, "%.2f", amount)
+        val safeAmount = if (kotlin.math.abs(amount) < 0.005) 0.0 else amount
+        return String.format(Locale.US, "%.2f", safeAmount)
     }
 
     private fun formatMoney(amount: Double, currencySymbol: String): String {
-        val absVal = kotlin.math.abs(amount)
+        val safeAmount = if (kotlin.math.abs(amount) < 0.005) 0.0 else amount
+        val absVal = kotlin.math.abs(safeAmount)
         val nf = NumberFormat.getNumberInstance(Locale.US).apply {
             minimumFractionDigits = 2
             maximumFractionDigits = 2
         }
-        val sign = if (amount < 0) "-" else ""
+        val sign = if (safeAmount < 0) "-" else ""
         return "$sign$currencySymbol${nf.format(absVal)}"
     }
 }

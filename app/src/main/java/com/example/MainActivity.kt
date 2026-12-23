@@ -76,13 +76,15 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.local.ProductEntity
+import com.example.data.local.SaleRecordOutcome
 import com.example.export.ReportExporter
 import com.example.export.ReportPeriod
 import com.example.ui.components.ExportReportSheet
 import com.example.ui.components.ProductEditorSheet
 import com.example.ui.components.QuickExpenseSheet
 import com.example.ui.components.QuickSaleSheet
-import com.example.ui.components.RestockSheet
+import com.example.ui.components.StockAdjustmentMode
+import com.example.ui.components.UpdateStockSheet
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.BootSplashScreen
@@ -137,6 +139,10 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showSaleSheet by remember { mutableStateOf(false) }
+    var salePreselectedProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var saleSubmitting by remember { mutableStateOf(false) }
+    var saleErrorMessage by remember { mutableStateOf<String?>(null) }
+    var returnToSaleAfterRestock by remember { mutableStateOf(false) }
     var showExpenseSheet by remember { mutableStateOf(false) }
     var showProductSheet by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -168,7 +174,7 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             ReportExporter.writePdf(out, payload)
-                        }
+                        } ?: error("Unable to open destination file")
                     }
                 }
                 snackbarHostState.showSnackbar(
@@ -189,7 +195,7 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             ReportExporter.writeCsv(out, payload)
-                        }
+                        } ?: error("Unable to open destination file")
                     }
                 }
                 snackbarHostState.showSnackbar(
@@ -378,6 +384,9 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                                     uiState = uiState,
                                     onSelectPeriod = viewModel::setDashboardPeriod,
                                     onRecordSaleClick = {
+                                        salePreselectedProduct = null
+                                        saleErrorMessage = null
+                                        saleSubmitting = false
                                         showSaleSheet = true
                                     },
                                     onLogExpenseClick = { showExpenseSheet = true },
@@ -413,8 +422,7 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                                         showProductSheet = true
                                     },
                                     onDeleteProduct = viewModel::deleteProduct,
-                                    onAdjustStock = viewModel::adjustStock,
-                                    onRestockClick = { product -> restockingProduct = product }
+                                    onUpdateStockClick = { product -> restockingProduct = product }
                                 )
                             }
 
@@ -435,6 +443,7 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                                     onSelectCurrency = viewModel::updateCurrencySymbol,
                                     onSelectTheme = viewModel::updateTheme,
                                     onToggleLowStockAlerts = viewModel::updateLowStockAlerts,
+                                    onCheckNotificationPermission = viewModel::hasNotificationPermission,
                                     onSendTestNotification = viewModel::sendTestNotification,
                                     onOpenExport = { showExportSheet = true },
                                     onReplayTutorial = {
@@ -454,11 +463,58 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
             QuickSaleSheet(
                 products = uiState.products,
                 currencySymbol = uiState.settings.currencySymbol,
-                onDismiss = { showSaleSheet = false },
-                onConfirmSale = { product, customName, qty, price, note ->
-                    viewModel.recordSale(product, customName, qty, price, note)
+                preselectedProduct = salePreselectedProduct,
+                isSubmitting = saleSubmitting,
+                errorMessage = saleErrorMessage,
+                onClearError = { saleErrorMessage = null },
+                onRestockProduct = { product ->
                     showSaleSheet = false
-                    scope.launch { snackbarHostState.showSnackbar("Sale recorded!") }
+                    salePreselectedProduct = product
+                    returnToSaleAfterRestock = true
+                    saleErrorMessage = null
+                    restockingProduct = product
+                },
+                onDismiss = {
+                    showSaleSheet = false
+                    saleSubmitting = false
+                    saleErrorMessage = null
+                },
+                onConfirmSale = { product, customName, qty, price, note ->
+                    saleSubmitting = true
+                    saleErrorMessage = null
+                    viewModel.recordSale(product, customName, qty, price, note) { outcome ->
+                        saleSubmitting = false
+                        when (outcome) {
+                            is SaleRecordOutcome.InventorySaved -> {
+                                showSaleSheet = false
+                                salePreselectedProduct = null
+                                val p = outcome.updatedProduct
+                                val msg = if (p.isOutOfStock) {
+                                    "Sale recorded! ${p.name} is now out of stock."
+                                } else {
+                                    "Sale recorded! ${p.stockQuantity} ${p.unitLabel} of ${p.name} left."
+                                }
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                            is SaleRecordOutcome.CustomSaved -> {
+                                showSaleSheet = false
+                                salePreselectedProduct = null
+                                scope.launch { snackbarHostState.showSnackbar("Sale recorded!") }
+                            }
+                            is SaleRecordOutcome.OutOfStock -> {
+                                saleErrorMessage = "${outcome.productName} is out of stock (0 ${outcome.unitLabel}). Restock first."
+                            }
+                            is SaleRecordOutcome.InsufficientStock -> {
+                                saleErrorMessage = "Only ${outcome.available} ${outcome.unitLabel} of ${outcome.productName} left in stock."
+                            }
+                            is SaleRecordOutcome.ProductNotFound -> {
+                                saleErrorMessage = "${outcome.productName} is no longer in inventory."
+                            }
+                            is SaleRecordOutcome.InvalidSale -> {
+                                saleErrorMessage = outcome.message
+                            }
+                        }
+                    }
                 }
             )
         }
@@ -480,7 +536,7 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                 currencySymbol = uiState.settings.currencySymbol,
                 existingProduct = editingProduct,
                 onDismiss = { showProductSheet = false },
-                onSave = { id, name, category, unitLabel, price, cost, stock, threshold, batchYield, batchData ->
+                onSave = { id, name, category, unitLabel, price, cost, stock, threshold, batchYield, batchData, expenseAmount, expenseCategory ->
                     viewModel.saveProduct(
                         existingId = id,
                         name = name,
@@ -491,24 +547,65 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                         stockQuantity = stock,
                         lowStockThreshold = threshold,
                         batchYield = batchYield,
-                        batchIngredientsData = batchData
+                        batchIngredientsData = batchData,
+                        logExpenseAmount = expenseAmount,
+                        logExpenseCategory = expenseCategory
                     )
                     showProductSheet = false
-                    scope.launch {
-                        snackbarHostState.showSnackbar(if (id == 0L) "Product added!" else "Product updated!")
+                    val msg = when {
+                        id != 0L -> "Product updated!"
+                        expenseAmount != null && expenseAmount > 0.0 -> "Product added & expense logged!"
+                        else -> "Product added!"
                     }
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
                 }
             )
         }
 
         restockingProduct?.let { product ->
-            RestockSheet(
+            UpdateStockSheet(
                 product = product,
-                onDismiss = { restockingProduct = null },
-                onConfirmRestock = { addedQty ->
-                    viewModel.restockProduct(product, addedQty)
+                currencySymbol = uiState.settings.currencySymbol,
+                onDismiss = {
                     restockingProduct = null
-                    scope.launch { snackbarHostState.showSnackbar("Restocked +$addedQty ${product.unitLabel}!") }
+                    if (returnToSaleAfterRestock) {
+                        returnToSaleAfterRestock = false
+                        showSaleSheet = true
+                    }
+                },
+                onConfirmUpdate = { mode, enteredQty, resultingStock, expenseAmount, expenseCategory ->
+                    val reopenSale = returnToSaleAfterRestock
+                    returnToSaleAfterRestock = false
+                    restockingProduct = null
+                    val message = when (mode) {
+                        StockAdjustmentMode.ADD -> if (expenseAmount != null && expenseAmount > 0.0) {
+                            "Added +$enteredQty ${product.unitLabel} & logged expense"
+                        } else {
+                            "Added +$enteredQty ${product.unitLabel} ($resultingStock in stock)"
+                        }
+                        StockAdjustmentMode.REMOVE -> "Removed ${product.stockQuantity - resultingStock} ${product.unitLabel} ($resultingStock left)"
+                        StockAdjustmentMode.SET -> "Stock set to $resultingStock ${product.unitLabel}"
+                    }
+                    val onStockSaved: (ProductEntity?) -> Unit = { updated ->
+                        if (reopenSale) {
+                            salePreselectedProduct = updated ?: product.copy(stockQuantity = resultingStock)
+                            saleErrorMessage = null
+                            saleSubmitting = false
+                            showSaleSheet = true
+                        }
+                        scope.launch { snackbarHostState.showSnackbar(message) }
+                    }
+                    when (mode) {
+                        StockAdjustmentMode.ADD -> viewModel.restockProduct(
+                            product = product,
+                            addedQty = enteredQty,
+                            logExpenseAmount = expenseAmount,
+                            logExpenseCategory = expenseCategory,
+                            onUpdated = onStockSaved
+                        )
+                        StockAdjustmentMode.REMOVE -> viewModel.adjustStock(product, -enteredQty, onUpdated = onStockSaved)
+                        StockAdjustmentMode.SET -> viewModel.setStock(product, resultingStock, onUpdated = onStockSaved)
+                    }
                 }
             )
         }
@@ -519,17 +616,22 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                 onSharePdf = { period ->
                     showExportSheet = false
                     scope.launch {
-                        val payload = viewModel.buildReportPayload(period)
-                        val uri = withContext(Dispatchers.IO) {
-                            ReportExporter.createShareablePdfUri(context, payload)
+                        val result = runCatching {
+                            val payload = viewModel.buildReportPayload(period)
+                            val uri = withContext(Dispatchers.IO) {
+                                ReportExporter.createShareablePdfUri(context, payload)
+                            }
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "${payload.businessName} - ${period.label} Report")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share PDF Report"))
                         }
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/pdf"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "${payload.businessName} - ${period.label} Report")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (result.isFailure) {
+                            snackbarHostState.showSnackbar("Could not share PDF report.")
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share PDF Report"))
                     }
                 },
                 onSavePdf = { period ->
@@ -540,17 +642,22 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                 onShareCsv = { period ->
                     showExportSheet = false
                     scope.launch {
-                        val payload = viewModel.buildReportPayload(period)
-                        val uri = withContext(Dispatchers.IO) {
-                            ReportExporter.createShareableCsvUri(context, payload)
+                        val result = runCatching {
+                            val payload = viewModel.buildReportPayload(period)
+                            val uri = withContext(Dispatchers.IO) {
+                                ReportExporter.createShareableCsvUri(context, payload)
+                            }
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/csv"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "${payload.businessName} - ${period.label} CSV")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share CSV Spreadsheet"))
                         }
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/csv"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "${payload.businessName} - ${period.label} CSV")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (result.isFailure) {
+                            snackbarHostState.showSnackbar("Could not share CSV spreadsheet.")
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share CSV Spreadsheet"))
                     }
                 },
                 onSaveCsv = { period ->

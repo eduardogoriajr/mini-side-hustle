@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,14 +19,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,8 +65,7 @@ fun InventoryScreen(
     onAddProductClick: () -> Unit,
     onEditProductClick: (ProductEntity) -> Unit,
     onDeleteProduct: (ProductEntity) -> Unit,
-    onAdjustStock: (ProductEntity, Int) -> Unit,
-    onRestockClick: (ProductEntity) -> Unit,
+    onUpdateStockClick: (ProductEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -136,7 +137,7 @@ fun InventoryScreen(
                 FilterChip(
                     selected = lowStockOnly,
                     onClick = { lowStockOnly = true },
-                    label = { Text("Low Stock (${uiState.lowStockProducts.size})") }
+                    label = { Text("Low / Out (${uiState.lowStockProducts.size})") }
                 )
             }
 
@@ -308,45 +309,64 @@ fun InventoryScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    val countColor = when {
+                                        product.isOutOfStock -> semantics.expenseNegative
+                                        product.isLowStock -> semantics.warningAmber
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
+                                    val stockHint = when {
+                                        product.isOutOfStock -> "Out of stock"
+                                        product.isLowStock -> "Alert at ≤${product.lowStockThreshold}"
+                                        product.lowStockThreshold > 0 -> "Alert at ≤${product.lowStockThreshold}"
+                                        else -> "In stock"
+                                    }
+                                    Column(
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onUpdateStockClick(product) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = { onAdjustStock(product, -1) },
-                                                enabled = product.stockQuantity > 0,
-                                                modifier = Modifier.minimumInteractiveComponentSize()
-                                            ) {
-                                                Icon(Icons.Default.Remove, contentDescription = "Decrease stock")
-                                            }
-                                            Text(
-                                                text = "${product.stockQuantity} ${product.unitLabel}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 6.dp)
-                                            )
-                                            IconButton(
-                                                onClick = { onAdjustStock(product, +1) },
-                                                modifier = Modifier.minimumInteractiveComponentSize()
-                                            ) {
-                                                Icon(Icons.Default.Add, contentDescription = "Increase stock")
-                                            }
-                                        }
+                                        Text(
+                                            text = "${product.stockQuantity} ${product.unitLabel}",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = countColor
+                                        )
+                                        Text(
+                                            text = stockHint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (product.isOutOfStock) semantics.expenseNegative else if (product.isLowStock) semantics.warningAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
 
-                                    OutlinedButton(
-                                        onClick = { onRestockClick(product) },
-                                        shape = RoundedCornerShape(14.dp),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("restock_product_${product.id}")
-                                    ) {
-                                        Icon(Icons.Outlined.LocalShipping, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Restock", style = MaterialTheme.typography.labelLarge)
+                                    if (product.needsRestockAlert) {
+                                        Button(
+                                            onClick = { onUpdateStockClick(product) },
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("restock_product_${product.id}")
+                                        ) {
+                                            Icon(Icons.Outlined.LocalShipping, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Restock", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { onUpdateStockClick(product) },
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("restock_product_${product.id}")
+                                        ) {
+                                            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Update Stock", style = MaterialTheme.typography.labelLarge)
+                                        }
                                     }
                                 }
                             }

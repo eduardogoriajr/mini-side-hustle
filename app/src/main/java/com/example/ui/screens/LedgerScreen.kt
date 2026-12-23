@@ -345,29 +345,33 @@ fun LedgerScreen(
     }
 
     salePendingDelete?.let { sale ->
+        val linkedProduct = sale.productId?.let { id -> uiState.products.find { it.id == id } }
         AlertDialog(
             onDismissRequest = { salePendingDelete = null },
             title = { Text("Remove Sale?") },
             text = {
                 Text(
-                    if (sale.productId != null) {
-                        "Delete \"${sale.productName} ×${sale.quantity}\"? You can also restore ${sale.quantity} back to stock."
-                    } else {
-                        "Delete \"${sale.productName} ×${sale.quantity}\" from your ledger?"
+                    when {
+                        linkedProduct != null ->
+                            "Delete \"${sale.productName} ×${sale.quantity}\"? You can also restore ${sale.quantity} ${linkedProduct.unitLabel} back to ${linkedProduct.name}."
+                        sale.productId != null ->
+                            "Delete \"${sale.productName} ×${sale.quantity}\"? This product is no longer in inventory, so stock won't change."
+                        else ->
+                            "Delete \"${sale.productName} ×${sale.quantity}\" from your ledger?"
                     }
                 )
             },
             confirmButton = {
                 Button(onClick = {
-                    onDeleteSale(sale, sale.productId != null)
+                    onDeleteSale(sale, linkedProduct != null)
                     salePendingDelete = null
                 }) {
-                    Text(if (sale.productId != null) "Delete & Restore Stock" else "Delete")
+                    Text(if (linkedProduct != null) "Delete & Restore Stock" else "Delete")
                 }
             },
             dismissButton = {
                 Row {
-                    if (sale.productId != null) {
+                    if (linkedProduct != null) {
                         TextButton(onClick = {
                             onDeleteSale(sale, false)
                             salePendingDelete = null
