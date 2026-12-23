@@ -39,6 +39,7 @@ local.properties
 .aistudio/
 .build-outputs/
 .android-preview/
+public/assets/aistudio/
 
 # OS & Logs
 .DS_Store
