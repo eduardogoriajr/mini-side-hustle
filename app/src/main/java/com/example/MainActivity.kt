@@ -53,6 +53,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -205,17 +209,31 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshDateWindow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {}
+    var hasPromptedNotificationPermission by remember { mutableStateOf(false) }
 
-    LaunchedEffect(appPhase, uiState.products.size) {
+    LaunchedEffect(appPhase, uiState.products.isNotEmpty()) {
         if (appPhase == AppPhase.MAIN &&
+            !hasPromptedNotificationPermission &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             uiState.products.isNotEmpty() &&
             uiState.settings.lowStockAlertsEnabled &&
             !viewModel.hasNotificationPermission()
         ) {
+            hasPromptedNotificationPermission = true
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -404,6 +422,12 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                             composable(Routes.LEDGER) {
                                 LedgerScreen(
                                     uiState = uiState,
+                                    onRecordSaleClick = {
+                                        salePreselectedProduct = null
+                                        saleErrorMessage = null
+                                        saleSubmitting = false
+                                        showSaleSheet = true
+                                    },
                                     onLogExpenseClick = { showExpenseSheet = true },
                                     onDeleteSale = viewModel::deleteSale,
                                     onDeleteExpense = viewModel::deleteExpense
@@ -422,7 +446,13 @@ fun MiniSideHustleApp(viewModel: HustleViewModel = viewModel()) {
                                         showProductSheet = true
                                     },
                                     onDeleteProduct = viewModel::deleteProduct,
-                                    onUpdateStockClick = { product -> restockingProduct = product }
+                                    onUpdateStockClick = { product -> restockingProduct = product },
+                                    onSellProductClick = { product ->
+                                        salePreselectedProduct = product
+                                        saleErrorMessage = null
+                                        saleSubmitting = false
+                                        showSaleSheet = true
+                                    }
                                 )
                             }
 

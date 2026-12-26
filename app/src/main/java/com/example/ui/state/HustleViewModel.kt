@@ -85,12 +85,17 @@ data class HustleUiState(
     val periodExpensesTotal: Double = 0.0,
     val periodNetProfit: Double = 0.0,
     val periodUnitsSold: Int = 0,
+    val periodProfitMarginPct: Double? = null,
+    val inventoryTotalUnits: Int = 0,
+    val inventoryRetailValue: Double = 0.0,
     val lowStockProducts: List<ProductEntity> = emptyList(),
     val analyticsSalesTotal: Double = 0.0,
     val analyticsExpensesTotal: Double = 0.0,
     val analyticsNetProfit: Double = 0.0,
     val analyticsUnitsSold: Int = 0,
     val analyticsProfitMarginPct: Double? = null,
+    val analyticsComparisonPct: Double? = null,
+    val analyticsComparisonLabel: String? = null,
     val weeklyDailyPoints: List<DailyTrendPoint> = emptyList(),
     val fourWeekPoints: List<WeeklyTrendPoint> = emptyList(),
     val thisWeekSalesTotal: Double = 0.0,
@@ -109,6 +114,7 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
 
     private val selectedPeriod = MutableStateFlow(DashboardPeriod.TODAY)
     private val selectedAnalyticsPeriod = MutableStateFlow(AnalyticsPeriod.SEVEN_DAYS)
+    private val clockRefreshTick = MutableStateFlow(0L)
 
     val uiState: StateFlow<HustleUiState> = combine(
         combine(preferences.settingsFlow, repository.products, repository.sales) { settings, products, sales ->
@@ -116,8 +122,9 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
         },
         repository.expenses,
         selectedPeriod,
-        selectedAnalyticsPeriod
-    ) { (settings, products, sales), expenses, dashPeriod, analyticsPeriod ->
+        selectedAnalyticsPeriod,
+        clockRefreshTick
+    ) { (settings, products, sales), expenses, dashPeriod, analyticsPeriod, _ ->
         buildUiState(settings, products, sales, expenses, dashPeriod, analyticsPeriod)
     }.stateIn(
         scope = viewModelScope,
@@ -127,6 +134,10 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         notifier.ensureChannel()
+    }
+
+    fun refreshDateWindow() {
+        clockRefreshTick.value = System.currentTimeMillis()
     }
 
     fun setDashboardPeriod(period: DashboardPeriod) {
@@ -389,7 +400,12 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
 
         val salesTotal = periodSales.sumOf { it.totalAmount }
         val expensesTotal = periodExpenses.sumOf { it.amount }
+        val periodNet = salesTotal - expensesTotal
         val unitsSold = periodSales.sumOf { it.quantity }
+        val periodMarginPct = if (salesTotal > 0.0) (periodNet / salesTotal) * 100.0 else null
+
+        val inventoryTotalUnits = products.sumOf { it.stockQuantity }
+        val inventoryRetailValue = products.sumOf { it.stockQuantity * it.sellingPrice }
 
         val analyticsStart = analyticsPeriodStartMillis(analyticsPeriod)
         val analyticsSales = sales.filter { it.timestamp >= analyticsStart }
@@ -427,6 +443,22 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
             null
         }
 
+        val (analyticsComparisonPct, analyticsComparisonLabel) = when (analyticsPeriod) {
+            AnalyticsPeriod.SEVEN_DAYS -> growthPct to "vs prev 7d"
+            AnalyticsPeriod.THIRTY_DAYS -> {
+                val prev30Start = dayBoundsMillis(59).first
+                val prev30End = dayBoundsMillis(30).second
+                val prev30Sales = sales.filter { it.timestamp in prev30Start..prev30End }.sumOf { it.totalAmount }
+                val pct30 = if (prev30Sales > 0.0) {
+                    ((aSalesTotal - prev30Sales) / prev30Sales) * 100.0
+                } else {
+                    null
+                }
+                pct30 to "vs prev 30d"
+            }
+            AnalyticsPeriod.ALL_TIME -> null to null
+        }
+
         val weekFmt = SimpleDateFormat("MMM d", Locale.getDefault())
         val fourWeeks = (3 downTo 0).map { weekOffset ->
             val startDayAgo = weekOffset * 7 + 6
@@ -444,10 +476,14 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val productLookup = products.associateBy { it.id }
-        val maxUnits = analyticsSales.groupBy { it.productName }.maxOfOrNull { (_, list) -> list.sumOf { it.quantity } }?.coerceAtLeast(1) ?: 1
-        val topProducts = analyticsSales
-            .groupBy { it.productName }
-            .map { (name, items) ->
+        val groupedSales = analyticsSales.groupBy { sale ->
+            sale.productId?.let { "p_$it" } ?: "c_${sale.productName.trim().lowercase(Locale.US)}"
+        }
+        val maxUnits = groupedSales.maxOfOrNull { (_, list) -> list.sumOf { it.quantity } }?.coerceAtLeast(1) ?: 1
+        val topProducts = groupedSales
+            .map { (_, items) ->
+                val latestSale = items.maxByOrNull { it.timestamp } ?: items.first()
+                val displayName = latestSale.productId?.let { productLookup[it]?.name } ?: latestSale.productName
                 val units = items.sumOf { it.quantity }
                 val rev = items.sumOf { it.totalAmount }
                 val costSum = items.sumOf { sale ->
@@ -460,7 +496,7 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val hasCostRef = costSum > 0.0 && rev > 0.0
                 TopProductStat(
-                    name = name,
+                    name = displayName,
                     unitsSold = units,
                     revenue = rev,
                     estimatedGrossProfit = if (hasCostRef) rev - costSum else null,
@@ -494,14 +530,19 @@ class HustleViewModel(application: Application) : AndroidViewModel(application) 
             selectedAnalyticsPeriod = analyticsPeriod,
             periodSalesTotal = salesTotal,
             periodExpensesTotal = expensesTotal,
-            periodNetProfit = salesTotal - expensesTotal,
+            periodNetProfit = periodNet,
             periodUnitsSold = unitsSold,
+            periodProfitMarginPct = periodMarginPct,
+            inventoryTotalUnits = inventoryTotalUnits,
+            inventoryRetailValue = inventoryRetailValue,
             lowStockProducts = products.filter { it.needsRestockAlert }.sortedBy { it.stockQuantity },
             analyticsSalesTotal = aSalesTotal,
             analyticsExpensesTotal = aExpensesTotal,
             analyticsNetProfit = aNetProfit,
             analyticsUnitsSold = aUnitsSold,
             analyticsProfitMarginPct = aMarginPct,
+            analyticsComparisonPct = analyticsComparisonPct,
+            analyticsComparisonLabel = analyticsComparisonLabel,
             weeklyDailyPoints = dailyPoints,
             fourWeekPoints = fourWeeks,
             thisWeekSalesTotal = thisWeekSales,

@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -66,6 +71,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -91,9 +97,12 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
     var businessNameDraft by remember(uiState.settings.businessName) {
         mutableStateOf(uiState.settings.businessName)
     }
+    val trimmedBusinessName = businessNameDraft.trim()
+    val canSaveBusinessName = trimmedBusinessName.isNotEmpty() && trimmedBusinessName != uiState.settings.businessName
     var permissionGranted by remember { mutableStateOf(hasNotificationPermission) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(hasNotificationPermission) {
@@ -214,10 +223,13 @@ fun SettingsScreen(
                                 )
                                 Button(
                                     onClick = {
-                                        onSaveBusinessName(businessNameDraft)
+                                        onSaveBusinessName(trimmedBusinessName)
                                         scope.launch { snackbarHostState.showSnackbar("Shop name saved") }
                                     },
-                                    modifier = Modifier.height(54.dp)
+                                    enabled = canSaveBusinessName,
+                                    modifier = Modifier
+                                        .height(54.dp)
+                                        .testTag("settings_save_business_name_button")
                                 ) {
                                     Text("Save")
                                 }
@@ -419,9 +431,34 @@ fun SettingsScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("test_notification_button")
                             ) {
                                 Text("Send Test Low-Stock Notification")
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissionGranted) {
+                                TextButton(
+                                    onClick = {
+                                        val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        val opened = runCatching { context.startActivity(notifIntent) }.isSuccess
+                                        if (!opened) {
+                                            val fallbackIntent = Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null)
+                                            )
+                                            runCatching { context.startActivity(fallbackIntent) }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_notification_settings_button")
+                                ) {
+                                    Text("Open Android Notification Settings")
+                                }
                             }
                         }
                     }

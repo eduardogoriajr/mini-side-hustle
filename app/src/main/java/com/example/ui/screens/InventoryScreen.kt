@@ -22,11 +22,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +68,7 @@ fun InventoryScreen(
     onEditProductClick: (ProductEntity) -> Unit,
     onDeleteProduct: (ProductEntity) -> Unit,
     onUpdateStockClick: (ProductEntity) -> Unit,
+    onSellProductClick: (ProductEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -106,6 +109,16 @@ fun InventoryScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search stock…") },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search stock") },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
@@ -122,6 +135,34 @@ fun InventoryScreen(
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
                     Text("New")
+                }
+            }
+
+            if (uiState.products.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${uiState.inventoryTotalUnits} total units",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Stock value ${formatCurrency(uiState.inventoryRetailValue, currency)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -341,7 +382,7 @@ fun InventoryScreen(
                                         )
                                     }
 
-                                    if (product.needsRestockAlert) {
+                                    if (product.isOutOfStock) {
                                         Button(
                                             onClick = { onUpdateStockClick(product) },
                                             shape = RoundedCornerShape(14.dp),
@@ -355,17 +396,41 @@ fun InventoryScreen(
                                             Text("Restock", style = MaterialTheme.typography.labelLarge)
                                         }
                                     } else {
-                                        OutlinedButton(
-                                            onClick = { onUpdateStockClick(product) },
-                                            shape = RoundedCornerShape(14.dp),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("restock_product_${product.id}")
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Update Stock", style = MaterialTheme.typography.labelLarge)
+                                            OutlinedButton(
+                                                onClick = { onUpdateStockClick(product) },
+                                                shape = RoundedCornerShape(14.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("restock_product_${product.id}")
+                                            ) {
+                                                Icon(
+                                                    if (product.isLowStock) Icons.Outlined.LocalShipping else Icons.Outlined.Tune,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    if (product.isLowStock) "Restock" else "Stock",
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
+                                            Button(
+                                                onClick = { onSellProductClick(product) },
+                                                shape = RoundedCornerShape(14.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("sell_product_${product.id}")
+                                            ) {
+                                                Icon(Icons.Outlined.Storefront, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Sell", style = MaterialTheme.typography.labelLarge)
+                                            }
                                         }
                                     }
                                 }

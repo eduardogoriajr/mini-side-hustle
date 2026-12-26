@@ -48,8 +48,44 @@ fun sanitizeDecimalInput(raw: String): String {
 }
 
 fun formatTimestamp(timestamp: Long): String {
-    val fmt = SimpleDateFormat("MMM d • h:mm a", Locale.getDefault())
+    val fmt = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
     return fmt.format(Date(timestamp))
+}
+
+fun formatTimeOnly(timestamp: Long): String {
+    val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    return fmt.format(Date(timestamp))
+}
+
+fun formatDayGroupLabel(timestamp: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    val target = java.util.Calendar.getInstance().apply { timeInMillis = timestamp }
+    val today = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }
+    val yesterday = java.util.Calendar.getInstance().apply {
+        timeInMillis = nowMillis
+        add(java.util.Calendar.DAY_OF_YEAR, -1)
+    }
+    val sameYearToday = target.get(java.util.Calendar.YEAR) == today.get(java.util.Calendar.YEAR)
+    return when {
+        sameYearToday && target.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR) -> "Today"
+        target.get(java.util.Calendar.YEAR) == yesterday.get(java.util.Calendar.YEAR) &&
+            target.get(java.util.Calendar.DAY_OF_YEAR) == yesterday.get(java.util.Calendar.DAY_OF_YEAR) -> "Yesterday"
+        sameYearToday -> SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(timestamp))
+        else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(timestamp))
+    }
+}
+
+fun suggestCashTenderAmounts(total: Double): List<Double> {
+    if (total <= 0.0) return emptyList()
+    val candidates = linkedSetOf<Double>()
+    val stepBills = listOf(10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0)
+    val nextTen = kotlin.math.ceil(total / 10.0) * 10.0
+    if (nextTen > total) candidates.add(nextTen)
+    val nextFifty = kotlin.math.ceil(total / 50.0) * 50.0
+    if (nextFifty > total) candidates.add(nextFifty)
+    val nextHundred = kotlin.math.ceil(total / 100.0) * 100.0
+    if (nextHundred > total) candidates.add(nextHundred)
+    stepBills.filter { it > total }.forEach { candidates.add(it) }
+    return candidates.sorted().take(3)
 }
 
 val PRODUCT_CATEGORIES = listOf("Snacks", "Baked Goods", "Drinks", "Crafts", "Merch", "Other")

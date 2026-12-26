@@ -116,4 +116,28 @@ class ExampleUnitTest {
         assertFalse(outOfStock.canSell(1))
         assertFalse(outOfStock.canSell(0))
     }
+
+    @Test
+    fun `cash tender suggestions pick practical next bill denominations`() {
+        assertEquals(
+            listOf(40.0, 50.0, 100.0),
+            com.example.ui.components.suggestCashTenderAmounts(35.0)
+        )
+        assertEquals(
+            listOf(150.0, 200.0, 500.0),
+            com.example.ui.components.suggestCashTenderAmounts(140.0)
+        )
+        assertTrue(com.example.ui.components.suggestCashTenderAmounts(0.0).isEmpty())
+    }
+
+    @Test
+    fun `day group labels categorize today yesterday and earlier dates`() {
+        val now = System.currentTimeMillis()
+        val oneDayMs = 24L * 60L * 60L * 1000L
+        assertEquals("Today", com.example.ui.components.formatDayGroupLabel(now, now))
+        assertEquals("Yesterday", com.example.ui.components.formatDayGroupLabel(now - oneDayMs, now))
+        val olderLabel = com.example.ui.components.formatDayGroupLabel(now - (5L * oneDayMs), now)
+        assertFalse(olderLabel == "Today" || olderLabel == "Yesterday")
+        assertTrue(olderLabel.isNotBlank())
+    }
 }

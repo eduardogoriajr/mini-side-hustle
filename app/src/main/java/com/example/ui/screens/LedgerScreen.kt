@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Search
@@ -28,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,9 +57,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.SaleEntity
 import com.example.ui.components.formatCurrency
-import com.example.ui.components.formatTimestamp
+import com.example.ui.components.formatDayGroupLabel
+import com.example.ui.components.formatTimeOnly
 import com.example.ui.state.HustleUiState
 import com.example.ui.theme.LocalHustleSemantics
+import java.util.Calendar
+import java.util.Locale
 
 private enum class LedgerFilter(val label: String) {
     ALL("All"),
@@ -62,9 +70,28 @@ private enum class LedgerFilter(val label: String) {
     EXPENSES("Expenses")
 }
 
+private data class LedgerDayGroup(
+    val dayKey: Long,
+    val label: String,
+    val netTotal: Double,
+    val items: List<RecentActivityItem>
+)
+
+private fun dayBucketKey(timestamp: Long): Long {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = timestamp
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
 @Composable
 fun LedgerScreen(
     uiState: HustleUiState,
+    onRecordSaleClick: () -> Unit,
     onLogExpenseClick: () -> Unit,
     onDeleteSale: (SaleEntity, restoreStock: Boolean) -> Unit,
     onDeleteExpense: (ExpenseEntity) -> Unit,
@@ -72,6 +99,7 @@ fun LedgerScreen(
 ) {
     var filter by remember { mutableStateOf(LedgerFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
+    var expandedKey by remember { mutableStateOf<String?>(null) }
     var salePendingDelete by remember { mutableStateOf<SaleEntity?>(null) }
     var expensePendingDelete by remember { mutableStateOf<ExpenseEntity?>(null) }
 
@@ -79,18 +107,49 @@ fun LedgerScreen(
     val currency = uiState.settings.currencySymbol
 
     val combinedItems = remember(uiState.sales, uiState.expenses, filter, searchQuery) {
-        val q = searchQuery.trim().lowercase()
+        val q = searchQuery.trim().lowercase(Locale.US)
         val salesList = if (filter == LedgerFilter.EXPENSES) emptyList() else {
             uiState.sales.filter {
-                q.isEmpty() || it.productName.lowercase().contains(q) || it.note.lowercase().contains(q)
+                q.isEmpty() || it.productName.lowercase(Locale.US).contains(q) || it.note.lowercase(Locale.US).contains(q)
             }.map { RecentActivityItem.SaleItem(it) }
         }
         val expensesList = if (filter == LedgerFilter.SALES) emptyList() else {
             uiState.expenses.filter {
-                q.isEmpty() || it.title.lowercase().contains(q) || it.category.lowercase().contains(q) || it.note.lowercase().contains(q)
+                q.isEmpty() || it.title.lowercase(Locale.US).contains(q) ||
+                    it.category.lowercase(Locale.US).contains(q) ||
+                    it.note.lowercase(Locale.US).contains(q)
             }.map { RecentActivityItem.ExpenseItem(it) }
         }
         (salesList + expensesList).sortedByDescending { it.timestamp }
+    }
+
+    val filteredSalesSum = remember(combinedItems) {
+        combinedItems.filterIsInstance<RecentActivityItem.SaleItem>().sumOf { it.sale.totalAmount }
+    }
+    val filteredExpensesSum = remember(combinedItems) {
+        combinedItems.filterIsInstance<RecentActivityItem.ExpenseItem>().sumOf { it.expense.amount }
+    }
+
+    val dayGroups = remember(combinedItems) {
+        val now = System.currentTimeMillis()
+        combinedItems
+            .groupBy { dayBucketKey(it.timestamp) }
+            .entries
+            .sortedByDescending { it.key }
+            .map { (dayKey, groupItems) ->
+                val dayNet = groupItems.sumOf {
+                    when (it) {
+                        is RecentActivityItem.SaleItem -> it.sale.totalAmount
+                        is RecentActivityItem.ExpenseItem -> -it.expense.amount
+                    }
+                }
+                LedgerDayGroup(
+                    dayKey = dayKey,
+                    label = formatDayGroupLabel(dayKey, now),
+                    netTotal = dayNet,
+                    items = groupItems
+                )
+            }
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -99,7 +158,7 @@ fun LedgerScreen(
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Spacer(Modifier.height(4.dp))
 
@@ -108,6 +167,16 @@ fun LedgerScreen(
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("Search ledger…") },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search ledger") },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
@@ -117,17 +186,34 @@ fun LedgerScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LedgerFilter.entries.forEach { f ->
-                        FilterChip(
-                            selected = filter == f,
-                            onClick = { filter = f },
-                            label = { Text(f.label) }
-                        )
-                    }
+                LedgerFilter.entries.forEach { f ->
+                    FilterChip(
+                        selected = filter == f,
+                        onClick = { filter = f },
+                        label = { Text(f.label) }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onRecordSaleClick,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("ledger_add_sale_button")
+                ) {
+                    Icon(Icons.Default.AddCircle, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Record Sale", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onLogExpenseClick,
@@ -136,12 +222,54 @@ fun LedgerScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.expenseNegative),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
+                        .weight(1f)
                         .height(48.dp)
                         .testTag("ledger_add_expense_button")
                 ) {
-                    Icon(Icons.Default.RemoveCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Log Expense", style = MaterialTheme.typography.labelMedium)
+                    Icon(Icons.Default.RemoveCircle, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Log Expense", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            }
+
+            if (combinedItems.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${combinedItems.size} ${if (combinedItems.size == 1) "entry" else "entries"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (filter != LedgerFilter.EXPENSES) {
+                                Text(
+                                    text = "+${formatCurrency(filteredSalesSum, currency)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = semantics.profitPositive,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (filter != LedgerFilter.SALES) {
+                                Text(
+                                    text = "-${formatCurrency(filteredExpensesSum, currency)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = semantics.expenseNegative,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -187,152 +315,239 @@ fun LedgerScreen(
                     contentPadding = PaddingValues(bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(combinedItems, key = {
-                        when (it) {
-                            is RecentActivityItem.SaleItem -> "sale_${it.sale.id}"
-                            is RecentActivityItem.ExpenseItem -> "exp_${it.expense.id}"
+                    dayGroups.forEach { group ->
+                        item(key = "header_${group.dayKey}") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = group.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Net ${formatCurrency(group.netTotal, currency)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (group.netTotal >= 0.0) semantics.profitPositive else semantics.expenseNegative,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
-                    }) { item ->
-                        when (item) {
-                            is RecentActivityItem.SaleItem -> {
-                                val sale = item.sale
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
+
+                        items(group.items, key = {
+                            when (it) {
+                                is RecentActivityItem.SaleItem -> "sale_${it.sale.id}"
+                                is RecentActivityItem.ExpenseItem -> "exp_${it.expense.id}"
+                            }
+                        }) { item ->
+                            when (item) {
+                                is RecentActivityItem.SaleItem -> {
+                                    val sale = item.sale
+                                    val rowKey = "sale_${sale.id}"
+                                    val isExpanded = expandedKey == rowKey
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .clickable {
+                                                expandedKey = if (isExpanded) null else rowKey
+                                            }
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(semantics.profitContainer),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Storefront,
-                                                contentDescription = "Sale",
-                                                tint = semantics.onProfitContainer,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "${sale.productName} ×${sale.quantity}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val subtitle = buildString {
-                                                append(formatTimestamp(sale.timestamp))
-                                                if (sale.unitCost > 0.0 && sale.totalAmount > 0.0) {
-                                                    val marginPct = ((sale.totalAmount - sale.unitCost * sale.quantity) / sale.totalAmount) * 100.0
-                                                    append(String.format(java.util.Locale.US, " · %.0f%% margin", marginPct))
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(semantics.profitContainer),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.Storefront,
+                                                        contentDescription = "Sale",
+                                                        tint = semantics.onProfitContainer,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
                                                 }
-                                                if (sale.note.isNotBlank()) {
-                                                    append(" · ")
-                                                    append(sale.note)
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "${sale.productName} ×${sale.quantity}",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val subtitle = buildString {
+                                                        append(formatTimeOnly(sale.timestamp))
+                                                        if (sale.unitCost > 0.0 && sale.totalAmount > 0.0) {
+                                                            val marginPct = ((sale.totalAmount - sale.unitCost * sale.quantity) / sale.totalAmount) * 100.0
+                                                            append(String.format(Locale.US, " · %.0f%% margin", marginPct))
+                                                        }
+                                                        if (sale.note.isNotBlank()) {
+                                                            append(" · ")
+                                                            append(sale.note)
+                                                        }
+                                                    }
+                                                    Text(
+                                                        subtitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    "+${formatCurrency(sale.totalAmount, currency)}",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = semantics.profitPositive,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                IconButton(
+                                                    onClick = { salePendingDelete = sale },
+                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "Delete sale",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
                                                 }
                                             }
-                                            Text(
-                                                subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            "+${formatCurrency(sale.totalAmount, currency)}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = semantics.profitPositive,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        IconButton(
-                                            onClick = { salePendingDelete = sale },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Delete sale",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            AnimatedVisibility(visible = isExpanded) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                        text = "${sale.quantity} × ${formatCurrency(sale.unitPrice, currency)} = ${formatCurrency(sale.totalAmount, currency)}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    if (sale.unitCost > 0.0) {
+                                                        val estGross = sale.totalAmount - (sale.unitCost * sale.quantity)
+                                                        Text(
+                                                            text = "Unit cost guide ${formatCurrency(sale.unitCost, currency)} · Est. gross ${formatCurrency(estGross, currency)}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    if (sale.note.isNotBlank()) {
+                                                        Text(
+                                                            text = "Note: ${sale.note}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            is RecentActivityItem.ExpenseItem -> {
-                                val exp = item.expense
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
+                                is RecentActivityItem.ExpenseItem -> {
+                                    val exp = item.expense
+                                    val rowKey = "exp_${exp.id}"
+                                    val isExpanded = expandedKey == rowKey
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(semantics.expenseContainer),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                Icons.AutoMirrored.Outlined.ReceiptLong,
-                                                contentDescription = "Expense",
-                                                tint = semantics.onExpenseContainer,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                exp.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val subtitle = buildString {
-                                                append(exp.category)
-                                                append(" · ")
-                                                append(formatTimestamp(exp.timestamp))
-                                                if (exp.note.isNotBlank()) append(" · ${exp.note}")
+                                            .clickable {
+                                                expandedKey = if (isExpanded) null else rowKey
                                             }
-                                            Text(
-                                                subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            "-${formatCurrency(exp.amount, currency)}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = semantics.expenseNegative,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        IconButton(
-                                            onClick = { expensePendingDelete = exp },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Delete expense",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(semantics.expenseContainer),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Outlined.ReceiptLong,
+                                                        contentDescription = "Expense",
+                                                        tint = semantics.onExpenseContainer,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        exp.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val subtitle = buildString {
+                                                        append(exp.category)
+                                                        append(" · ")
+                                                        append(formatTimeOnly(exp.timestamp))
+                                                        if (exp.note.isNotBlank()) append(" · ${exp.note}")
+                                                    }
+                                                    Text(
+                                                        subtitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    "-${formatCurrency(exp.amount, currency)}",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = semantics.expenseNegative,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                IconButton(
+                                                    onClick = { expensePendingDelete = exp },
+                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "Delete expense",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            AnimatedVisibility(visible = isExpanded && exp.note.isNotBlank()) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                        text = "Note: ${exp.note}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

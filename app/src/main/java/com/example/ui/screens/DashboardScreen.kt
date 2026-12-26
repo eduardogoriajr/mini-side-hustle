@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -132,12 +132,11 @@ fun DashboardScreen(
 
             item {
                 val profitPositive = uiState.periodNetProfit >= 0.0
-                val gradientBrush = Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.surfaceContainerLowest,
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    )
-                )
+                val accentColor = when {
+                    uiState.periodSalesTotal == 0.0 && uiState.periodExpensesTotal == 0.0 -> MaterialTheme.colorScheme.primary
+                    profitPositive -> semantics.profitPositive
+                    else -> semantics.expenseNegative
+                }
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -145,58 +144,85 @@ fun DashboardScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(gradientBrush)
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .background(accentColor)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Column {
-                                Text(
-                                    text = "Net Profit (${uiState.selectedPeriod.label})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = formatCurrency(uiState.periodNetProfit, currency),
-                                    style = MaterialTheme.typography.displayMedium,
-                                    color = if (profitPositive) semantics.profitPositive else semantics.expenseNegative
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .clickable(onClick = onExportClick)
-                                    .testTag("export_report_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.FileDownload,
-                                        contentDescription = "Export PDF or CSV report",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Net Profit (${uiState.selectedPeriod.label})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        uiState.periodProfitMarginPct?.let { margin ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (margin >= 0.0) semantics.profitContainer else semantics.expenseContainer
+                                            ) {
+                                                Text(
+                                                    text = String.format(Locale.US, "%.0f%%", margin),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (margin >= 0.0) semantics.onProfitContainer else semantics.onExpenseContainer,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        "Export",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = formatCurrency(uiState.periodNetProfit, currency),
+                                        style = MaterialTheme.typography.displayMedium,
+                                        color = if (profitPositive) semantics.profitPositive else semantics.expenseNegative
                                     )
                                 }
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(onClick = onExportClick)
+                                        .testTag("export_report_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.FileDownload,
+                                            contentDescription = "Export PDF or CSV report",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "Export",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                             }
-                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -265,6 +291,7 @@ fun DashboardScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -529,7 +556,11 @@ fun DashboardScreen(
                             is RecentActivityItem.ExpenseItem -> "e_${it.expense.id}"
                         }
                     }) { item ->
-                        RecentActivityRow(item = item, currency = currency)
+                        RecentActivityRow(
+                            item = item,
+                            currency = currency,
+                            onClick = onOpenLedgerClick
+                        )
                     }
                 }
             }
@@ -540,13 +571,19 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun RecentActivityRow(item: RecentActivityItem, currency: String) {
+private fun RecentActivityRow(
+    item: RecentActivityItem,
+    currency: String,
+    onClick: () -> Unit
+) {
     val semantics = LocalHustleSemantics.current
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
     ) {
         when (item) {
             is RecentActivityItem.SaleItem -> {
@@ -624,7 +661,7 @@ private fun RecentActivityRow(item: RecentActivityItem, currency: String) {
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${exp.category} • ${formatTimestamp(exp.timestamp)}",
+                            text = "${exp.category} · ${formatTimestamp(exp.timestamp)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

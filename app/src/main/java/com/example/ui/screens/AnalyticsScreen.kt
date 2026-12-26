@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,6 +61,7 @@ import com.example.ui.state.HustleUiState
 import com.example.ui.theme.LocalHustleSemantics
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class TrendRangeMode(val label: String) {
     DAILY_7("7-Day Daily"),
@@ -139,7 +141,9 @@ fun AnalyticsScreen(
                     Button(
                         onClick = onExportClick,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.testTag("analytics_export_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("analytics_export_button")
                     ) {
                         Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -214,13 +218,15 @@ fun AnalyticsScreen(
                                         )
                                     }
                                 }
-                                uiState.weeklyGrowthPercent?.let { growth ->
+                                val comparisonPct = uiState.analyticsComparisonPct
+                                val comparisonLabel = uiState.analyticsComparisonLabel
+                                if (comparisonPct != null && comparisonLabel != null) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                                     ) {
                                         Text(
-                                            text = String.format(Locale.US, "%+.0f%% vs last wk", growth),
+                                            text = String.format(Locale.US, "%+.0f%% %s", comparisonPct, comparisonLabel),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -531,20 +537,26 @@ fun AnalyticsScreen(
 
                         Row(modifier = Modifier.fillMaxWidth()) {
                             buckets.forEachIndexed { idx, bucket ->
-                                Text(
-                                    text = bucket.shortLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (idx == selectedIndex) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    fontWeight = if (idx == selectedIndex) FontWeight.Bold else FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable { selectedIndex = idx }
-                                )
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedIndex = idx },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = bucket.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (idx == selectedIndex) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        fontWeight = if (idx == selectedIndex) FontWeight.Bold else FontWeight.Medium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
@@ -633,7 +645,7 @@ fun AnalyticsScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 val marginSub = item.estimatedMarginPct?.let { pct ->
-                                                    String.format(Locale.US, " • %.0f%% est. margin", pct)
+                                                    String.format(Locale.US, " · %.0f%% est. margin", pct)
                                                 } ?: ""
                                                 Text(
                                                     text = "${item.unitsSold} sold$marginSub",
@@ -724,8 +736,10 @@ fun AnalyticsScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        val roundedPct = (cat.ratio * 100f).roundToInt()
+                                        val pctLabel = if (cat.amount > 0.0 && roundedPct == 0) "<1%" else "$roundedPct%"
                                         Text(
-                                            text = "${cat.category} (${(cat.ratio * 100).toInt()}%)",
+                                            text = "${cat.category} ($pctLabel)",
                                             style = MaterialTheme.typography.titleSmall,
                                             modifier = Modifier.weight(1f),
                                             maxLines = 1,
