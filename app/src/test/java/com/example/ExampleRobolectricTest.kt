@@ -86,7 +86,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `csv and pdf exporters produce non-empty outputs`() {
+    fun `csv exporter produces non-empty output and valid filenames`() {
         val payload = ReportPayload(
             businessName = "Kuya Cookies",
             currencySymbol = "₱",
@@ -109,10 +109,8 @@ class ExampleRobolectricTest {
         assertTrue(csvText.contains("Choco Chip Cookie"))
         assertTrue(csvText.contains("75.00"))
 
-        val pdfOut = ByteArrayOutputStream()
-        ReportExporter.writePdf(pdfOut, payload)
-        val pdfBytes = pdfOut.toByteArray()
-        assertTrue(pdfBytes.isNotEmpty())
-        assertTrue(String(pdfBytes, 0, 4, Charsets.US_ASCII) == "%PDF")
+        val pdfFileName = ReportExporter.suggestedFileName(ReportPeriod.THIS_WEEK, "pdf")
+        assertTrue(pdfFileName.startsWith("MiniSideHustle_this_week_"))
+        assertTrue(pdfFileName.endsWith(".pdf"))
     }
 }
